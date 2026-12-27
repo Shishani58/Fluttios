@@ -75,13 +75,14 @@ final class ControlPanel: NSPanel {
     private var dragging = false
     private var allowWithoutSimulator = false
     private var lastTargetID: String?
+    private var lastFocusedSimulator: UUID?
     private var automaticBinding = AutomaticPanelBinding()
     private weak var statusButton: NSStatusBarButton?
     private weak var settingsWindow: NSWindow?
     init(model: AppModel) {
         self.model = model
         panel = ControlPanel(
-            contentRect: CGRect(x: 200, y: 200, width: 420, height: 48), styleMask: [.borderless, .nonactivatingPanel],
+            contentRect: CGRect(x: 200, y: 200, width: 344, height: 48), styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered, defer: false)
         super.init()
         panel.title = "SimFlutDock"
@@ -110,7 +111,10 @@ final class ControlPanel: NSPanel {
             self?.suppressed = true
             self?.panel.orderOut(nil)
         }
-        model.tracker.onChange = { [weak self] in self?.update() }
+        model.tracker.onChange = { [weak self] in
+            self?.followFocusedSession()
+            self?.update()
+        }
         model.tracker.onGeometry = { [weak self] id, frame in
             guard let self, !self.suppressed, !self.dragging, !self.model.standalonePanel,
                 self.attachedWindow?.id == id, self.panel.isVisible,
@@ -144,12 +148,26 @@ final class ControlPanel: NSPanel {
             self.show()
         }
         model.resetPanel = { [weak self] in
+            guard let self else { return }
+            self.model.panelWindowBindings.removeValue(forKey: self.bindingKey)
             UserDefaults.standard.removeObject(forKey: "panelOffsetX")
             UserDefaults.standard.removeObject(forKey: "panelOffsetY")
-            self?.model.freePanel = false
-            self?.show()
+            self.model.freePanel = false
+            self.show()
         }
         update()
+    }
+    private func followFocusedSession() {
+        let tracker = model.tracker
+        let hostActive = SimulatorHost.bundleIDs.contains(
+            NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "")
+        let focus = hostActive ? tracker.focusedWindowID : nil
+        guard focus != lastFocusedSimulator else { return }
+        lastFocusedSimulator = focus
+        guard let focus, !suppressed, !dragging, !model.standalonePanel, model.manualPanelWindowID == nil,
+            let window = tracker.windows.first(where: { $0.id == focus && !$0.minimized && !$0.hidden })
+        else { return }
+        model.followSession(windowTitle: window.title)
     }
     private var bindingKey: String { model.panelBindingKey }
     func avoidCoveringSettings(_ window: NSWindow) {
@@ -190,7 +208,7 @@ final class ControlPanel: NSPanel {
         model.tracker.refresh()
         let tracker = model.tracker
         if let window = boundWindow { tracker.reveal(window) }
-        allowWithoutSimulator = !model.tracker.running
+        allowWithoutSimulator = boundWindow == nil
         // Recompute from the current geometry and the user's preferred side.
         model.tracker.refresh()
         update()
@@ -200,7 +218,7 @@ final class ControlPanel: NSPanel {
         let tracker = model.tracker
         if !dragging, boundWindow == nil {
             model.actualPanelSide = nil
-            model.panelWidth = 420
+            model.panelWidth = 344
         }
         if !dragging, panel.frame.height != model.panelHeight || panel.frame.width != model.panelWidth {
             var frame = panel.frame
@@ -324,7 +342,7 @@ final class ControlPanel: NSPanel {
         size.height = model.horizontalPanelHeight
         let layout = PanelPlacement.attachedLayout(
             window: windowFrame, horizontalSize: size,
-            verticalSize: CGSize(width: 50, height: 416),
+            verticalSize: CGSize(width: 50, height: 324),
             visible: visible, side: model.panelSide)
         model.actualPanelSide = layout.side
         if model.panelWidth != layout.frame.width { model.panelWidth = layout.frame.width }

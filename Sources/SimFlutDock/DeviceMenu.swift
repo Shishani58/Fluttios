@@ -4,32 +4,26 @@ import SwiftUI
 
 struct DeviceMenu: View {
     @ObservedObject var model: AppModel
-    var compact = false
-    @Environment(\.panelControlWidth) private var controlWidth
     @State private var showingPicker = false
+
+    private var selection: String {
+        let device =
+            model.selectedDevice?.name
+            ?? L10n.text(model.store.selected?.deviceID != nil ? "Unavailable" : "Automatic")
+        return "\(model.launchMode.title) · \(device)"
+    }
 
     var body: some View {
         Button {
             showingPicker.toggle()
         } label: {
             HStack(spacing: 4) {
-                if compact {
-                    PanelIcon(symbol: model.selectedDevice?.symbol ?? "iphone")
-                } else {
-                    Image(systemName: model.selectedDevice?.symbol ?? "iphone")
-                        .frame(width: 14).accessibilityHidden(true)
-                }
-                if !compact {
-                    Text(
-                        "\(model.launchMode.title) · \(model.selectedDevice?.name ?? (model.store.selected?.deviceID != nil ? L10n.text("Unavailable") : L10n.text("Automatic")))"
-                    )
-                    .lineLimit(1).truncationMode(.middle)
-                    Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(.secondary).accessibilityHidden(true)
-                }
-            }.frame(maxWidth: compact ? nil : 300, alignment: .leading)
-                .frame(width: compact ? controlWidth : nil, height: compact ? PanelMetrics.controlHeight : nil)
-                .modifier(PanelControlSurface(active: compact, pressed: showingPicker, bordered: compact))
+                Image(systemName: model.selectedDevice?.symbol ?? "iphone")
+                    .frame(width: 14).accessibilityHidden(true)
+                Text(selection).lineLimit(1).truncationMode(.middle)
+                Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.secondary).accessibilityHidden(true)
+            }.frame(maxWidth: 300, alignment: .leading)
         }
         .buttonStyle(.plain)
         .popover(isPresented: $showingPicker, arrowEdge: .bottom) {
@@ -37,14 +31,29 @@ struct DeviceMenu: View {
         }
         .help(L10n.text("Select device and launch mode"))
         .accessibilityLabel(L10n.text("Device and launch mode"))
-        .accessibilityValue(
-            "\(model.launchMode.title), \(model.selectedDevice?.name ?? (model.store.selected?.deviceID != nil ? L10n.text("Unavailable") : L10n.text("Automatic")))"
-        )
+        .accessibilityValue(selection)
     }
 }
 
-private struct DevicePicker: View {
+extension SimulatorDevice {
+    fileprivate var runtimeTitle: String {
+        let runtime = self.runtime ?? targetPlatform
+        // simctl runtime identifiers arrive as “iOS 26 5”.
+        if isIOSSimulator, runtime.hasPrefix("iOS ") {
+            return "iOS " + runtime.dropFirst(4).replacingOccurrences(of: " ", with: ".")
+        }
+        return runtime == "ios" ? "iOS" : runtime
+    }
+
+    fileprivate func matches(_ search: String) -> Bool {
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        return query.isEmpty || "\(name) \(runtimeTitle)".localizedCaseInsensitiveContains(query)
+    }
+}
+
+struct DevicePicker: View {
     @ObservedObject var model: AppModel
+    var project: Project? = nil
     let close: () -> Void
     @State private var search = ""
     @FocusState private var searchFocused: Bool
@@ -52,11 +61,17 @@ private struct DevicePicker: View {
     @AppStorage("devicePicker.simulatorsExpanded") private var simulatorsExpanded = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var canSelectDevice: Bool { model.store.selected != nil }
+    private var canSelectDevice: Bool {
+        model.store.selected != nil && !model.simulatorToolBusy && !model.manager.shuttingDown
+    }
+    private var activeSessions: [FlutterSession] {
+        guard let project else { return [] }
+        return model.manager.deviceSessions(for: project.id).filter(\.hasWork)
+    }
     private var devices: [SimulatorDevice] {
-        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let active = Set(activeSessions.compactMap { $0.device?.id })
         return model.simulators.devices.filter {
-            query.isEmpty || "\($0.name) \(runtimeTitle($0))".localizedCaseInsensitiveContains(query)
+            !active.contains($0.id) && $0.matches(search)
         }.sorted {
             if ($0.state == "Booted") != ($1.state == "Booted") { return $0.state == "Booted" }
             return $0.name.localizedStandardCompare($1.name) == .orderedAscending
@@ -65,35 +80,26 @@ private struct DevicePicker: View {
 
     var body: some View {
         let visibleDevices = devices
+        let sessions = activeSessions.filter { session in session.device?.matches(search) == true }
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 8) {
-                HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
-                    TextField(L10n.text("Search devices or OS versions"), text: $search).textFieldStyle(.plain)
-                        .focused($searchFocused)
-                    if !search.isEmpty {
-                        Button {
-                            search = ""
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                        }
-                        .buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel(L10n.text("Clear search"))
-                    }
-                }
-                .padding(.horizontal, 10).padding(.vertical, 8)
-                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.08)))
-                Button(action: close) {
-                    Image(systemName: "xmark").font(.system(size: 11, weight: .medium))
-                        .frame(width: 24, height: 28).contentShape(Rectangle())
-                }
-                .buttonStyle(.plain).foregroundStyle(.secondary)
-                .keyboardShortcut(.cancelAction).help(L10n.text("Close"))
-                .accessibilityLabel(L10n.text("Close device picker"))
-            }.padding(12)
-
+            searchBar
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 2) {
+                    if let project, !sessions.isEmpty {
+                        HStack {
+                            Text(L10n.text("Active sessions")).font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button(L10n.text("Reload all")) { model.reloadAll(project) }
+                                .controlSize(.small)
+                                .disabled(model.reloadTargets(for: project).isEmpty)
+                        }.padding(.horizontal, 10).padding(.bottom, 4)
+                        ForEach(sessions) { session in
+                            if let device = session.device {
+                                deviceRow(device, session: session)
+                            }
+                        }
+                    }
                     ForEach(0..<3, id: \.self) { section in
                         let group = visibleDevices.filter { device in
                             let pinned = model.pinnedSimulatorIDs.contains(device.id)
@@ -107,27 +113,12 @@ private struct DevicePicker: View {
                             sectionHeader(section, count: group.count)
                             if isExpanded(section) {
                                 ForEach(group) { device in
-                                    DeviceChoiceRow(
-                                        symbol: device.symbol, title: device.name, detail: runtimeTitle(device),
-                                        selected: model.store.selected?.deviceID == device.id,
-                                        status: model.bootingSimulatorIDs.contains(device.id)
-                                            ? L10n.text("Starting…") : statusTitle(device),
-                                        active: device.state == "Booted",
-                                        canSelect: canSelectDevice,
-                                        pinned: device.isIOSSimulator
-                                            ? model.pinnedSimulatorIDs.contains(device.id) : nil,
-                                        booting: model.bootingSimulatorIDs.contains(device.id),
-                                        pin: device.isIOSSimulator ? { model.toggleSimulatorPin(device) } : nil,
-                                        boot: device.isIOSSimulator && device.isAvailable && device.state == "Shutdown"
-                                            ? { model.bootSimulator(device) } : nil
-                                    ) {
-                                        model.chooseDevice(device)
-                                    }
+                                    deviceRow(device)
                                 }
                             }
                         }
                     }
-                    if visibleDevices.isEmpty {
+                    if visibleDevices.isEmpty && sessions.isEmpty {
                         VStack(spacing: 6) {
                             Text(
                                 model.simulators.refreshing
@@ -147,85 +138,231 @@ private struct DevicePicker: View {
                 }
                 .padding(.horizontal, 8).padding(.bottom, 8)
             }
-            .frame(height: 420)
+            .frame(height: project == nil ? 420 : nil)
 
-            Divider().padding(.bottom, 10)
-            VStack(alignment: .leading, spacing: 0) {
-                if let error = model.simulatorBootError {
-                    notice(error, symbol: "exclamationmark.triangle")
-                }
-                HStack(spacing: 10) {
-                    HStack(spacing: 2) {
-                        ForEach(LaunchMode.allCases, id: \.self) { mode in
-                            Button {
-                                model.chooseLaunchMode(mode)
-                            } label: {
-                                Text(mode.title)
-                                    .font(.system(size: 11, weight: .medium))
-                                    .frame(maxWidth: .infinity, minHeight: 24)
-                                    .background(
-                                        model.launchMode == mode ? Color(nsColor: .controlBackgroundColor) : .clear,
-                                        in: RoundedRectangle(cornerRadius: 5)
-                                    )
-                                    .shadow(color: .black.opacity(model.launchMode == mode ? 0.08 : 0), radius: 1, y: 1)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(!canSelectDevice || !mode.supports(model.selectedDevice))
-                            .accessibilityLabel(mode.title)
-                            .accessibilityValue(
-                                model.launchMode == mode ? L10n.text("Selected") : L10n.text("Not selected"))
-                        }
-                    }
-                    .padding(2).background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 7))
-                    .accessibilityLabel(L10n.text("Launch Mode"))
-                }.padding(.bottom, 10)
-                if let session = model.selectedSession, session.hasWork,
-                    session.launchProject?.launch.mode != model.launchMode
-                {
-                    notice(L10n.text("To apply the selected mode, press Rerun."), symbol: "info.circle")
-                }
-                HStack {
-                    Button {
-                        model.chooseDevice(nil)
-                    } label: {
-                        Label(
-                            L10n.text("Automatic"),
-                            systemImage: model.store.selected?.deviceID == nil ? "checkmark" : "sparkles"
-                        )
-                        .foregroundStyle(model.store.selected?.deviceID == nil ? Color.accentColor : Color.primary)
-                    }
-                    .disabled(!canSelectDevice)
-                    .help(L10n.text("Select a running simulator when pressing Run"))
-                    .accessibilityValue(
-                        model.store.selected?.deviceID == nil ? L10n.text("Selected") : L10n.text("Not selected"))
-                    Spacer()
-                    Button {
-                        Task { await model.refreshDevices() }
-                    } label: {
-                        Label(
-                            model.simulators.refreshing ? L10n.text("Refreshing…") : L10n.text("Refresh"),
-                            systemImage: "arrow.clockwise")
-                    }.disabled(model.simulators.refreshing)
-                }.buttonStyle(.bordered).controlSize(.small)
-                if model.simulators.error != nil {
-                    Button {
-                        model.message = model.simulators.error
-                    } label: {
-                        Label(L10n.text("Device discovery error"), systemImage: "exclamationmark.triangle")
-                    }.foregroundStyle(.orange).controlSize(.small).padding(.top, 8)
-                }
-            }.padding(.horizontal, 14).padding(.bottom, 12)
+            Divider()
+            launchControls
         }
-        .frame(width: 460)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .frame(width: project == nil ? 460 : nil)
         .task {
-            searchFocused = true
+            if project == nil { searchFocused = true }
             await model.refreshDevices()
         }
     }
 
+    private var searchBar: some View {
+        HStack(spacing: 6) {
+            HStack(spacing: 7) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+                TextField(L10n.text("Search devices or OS versions"), text: $search)
+                    .textFieldStyle(.plain).focused($searchFocused)
+                if !search.isEmpty {
+                    Button {
+                        search = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill").frame(width: 30, height: 30)
+                    }
+                    .foregroundStyle(.secondary).accessibilityLabel(L10n.text("Clear search"))
+                }
+            }
+            .padding(.leading, 10).padding(.trailing, 4)
+            .frame(height: 32)
+            .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 8))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8).strokeBorder(
+                    searchFocused ? Color.accentColor : Color.primary.opacity(0.08)))
+            action(
+                "arrow.clockwise", title: L10n.text(model.simulators.refreshing ? "Refreshing…" : "Refresh"),
+                loading: model.simulators.refreshing
+            ) {
+                Task { await model.refreshDevices() }
+            }
+            if project == nil {
+                action("xmark", title: L10n.text("Close device picker"), perform: close)
+                    .keyboardShortcut(.cancelAction)
+            }
+        }
+        .buttonStyle(.plain).padding(.horizontal, 14).padding(.vertical, 10)
+    }
+
+    private var launchControls: some View {
+        let automatic = model.store.selected?.deviceID == nil
+        return VStack(alignment: .leading, spacing: 0) {
+            if let error = model.simulatorBootError {
+                notice(error, symbol: "exclamationmark.triangle")
+            }
+            if model.simulators.error != nil {
+                Button {
+                    model.message = model.simulators.error
+                } label: {
+                    Label(L10n.text("Device discovery error"), systemImage: "exclamationmark.triangle")
+                }.foregroundStyle(.orange).controlSize(.small).padding(.bottom, 8)
+            }
+            if let session = model.selectedSession, session.hasWork,
+                session.launchProject?.launch.mode != model.launchMode
+            {
+                notice(L10n.text("Smart Run applies the new mode on the next launch."), symbol: "info.circle")
+            }
+            HStack(spacing: 14) {
+                Button {
+                    model.chooseDevice(nil)
+                } label: {
+                    Label(L10n.text("Automatic"), systemImage: automatic ? "checkmark.circle.fill" : "circle")
+                        .foregroundStyle(automatic ? Color.accentColor : Color.secondary)
+                        .font(.system(size: 12, weight: .medium))
+                        .frame(minHeight: 30).contentShape(Rectangle())
+                }
+                .disabled(!canSelectDevice || model.checkingLaunchDevice)
+                .help(L10n.text("Prefer a running iOS simulator, otherwise start an available one"))
+                .accessibilityValue(L10n.text(automatic ? "Selected" : "Not selected"))
+                HStack(spacing: 2) {
+                    ForEach(LaunchMode.allCases, id: \.self) { mode in
+                        let selected = model.launchMode == mode
+                        Button {
+                            model.chooseLaunchMode(mode)
+                        } label: {
+                            Text(mode.title)
+                                .font(.system(size: 12, weight: .medium))
+                                .frame(maxWidth: .infinity, minHeight: 30)
+                                .background {
+                                    RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .controlBackgroundColor))
+                                        .opacity(selected ? 1 : 0)
+                                        .animation(feedback, value: selected)
+                                }
+                                .contentShape(Rectangle())
+                        }
+                        .disabled(
+                            !canSelectDevice || !mode.supports(model.selectedDevice) || model.checkingLaunchDevice
+                        )
+                        .accessibilityValue(L10n.text(selected ? "Selected" : "Not selected"))
+                    }
+                }
+                .padding(2).background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 8))
+                .accessibilityLabel(L10n.text("Launch Mode"))
+            }.buttonStyle(.plain)
+        }.padding(.horizontal, 14).padding(.vertical, 10)
+    }
+
+    private var feedback: Animation? {
+        reduceMotion ? nil : PanelMetrics.feedback
+    }
+
+    private func action(
+        _ symbol: String, title: String, tint: Color = .secondary, loading: Bool = false,
+        perform: @escaping () -> Void
+    ) -> some View {
+        Button(action: perform) {
+            Group {
+                if loading {
+                    ProgressView().controlSize(.small).environment(\.isEnabled, true)
+                } else {
+                    Image(systemName: symbol).font(.system(size: 12, weight: .medium)).foregroundStyle(tint)
+                }
+            }
+            .frame(width: 30, height: 30)
+            .modifier(PanelControlSurface())
+        }
+        .buttonStyle(.plain).disabled(loading).help(title).accessibilityLabel(title)
+    }
+
+    private func deviceRow(_ device: SimulatorDevice, session: FlutterSession? = nil) -> some View {
+        let selected = model.store.selected?.deviceID == device.id
+        let booting = model.bootingSimulatorIDs.contains(device.id)
+        let active = session?.hasWork == true || device.state == "Booted"
+        let status = booting ? L10n.text("Starting…") : statusTitle(device)
+        let runtime = device.runtimeTitle
+        let key = project.map { SessionKey(projectID: $0.id, deviceID: device.id) }
+        let busy =
+            key.map { model.manager.rerunningIDs.contains($0) || model.manager.foregroundIDs.contains($0) } ?? false
+        let checking = selected && model.checkingLaunchDevice
+        return HStack(spacing: 3) {
+            Button {
+                model.chooseDevice(device)
+            } label: {
+                HStack(spacing: 9) {
+                    Image(systemName: selected ? "checkmark.circle.fill" : device.symbol)
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(selected ? Color.accentColor : Color.secondary)
+                        .frame(width: 20).accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(device.name).font(.system(size: 13, weight: selected ? .semibold : .medium))
+                            .lineLimit(1).truncationMode(.middle)
+                        HStack(spacing: 5) {
+                            if active {
+                                Circle().fill(session?.state.isBusy == true ? Color.orange : Color.green).frame(
+                                    width: 6, height: 6
+                                ).accessibilityHidden(true)
+                            }
+                            if let session {
+                                Text(
+                                    "\(session.launchProject?.launch.mode.title ?? model.launchMode.title) · \(session.progressMessage ?? session.state.title)"
+                                )
+                            } else {
+                                Text("\(runtime) · \(status)")
+                            }
+                        }.font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                    if let error = session?.error {
+                        Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
+                            .help(error).accessibilityLabel(error)
+                    }
+                }
+                .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).disabled(!canSelectDevice || model.checkingLaunchDevice)
+            .help("\(device.name) · \(runtime) · \(session?.state.title ?? status)")
+            .accessibilityValue(L10n.text(selected ? "Selected" : "Not selected"))
+
+            if let session {
+                if let project, device.isIOSSimulator, session.state == .running {
+                    action("macwindow", title: L10n.text("Show {0} on {1}", project.name, device.name)) {
+                        close()
+                        model.showRunningApp(project, on: device)
+                    }.disabled(
+                        busy || model.checkingLaunchDevice || model.simulatorToolBusy || model.manager.shuttingDown)
+                }
+                action("stop.fill", title: L10n.text("Stop on {0}", device.name), tint: .red) { session.stop() }
+                    .disabled(!session.canStop || busy)
+            }
+            if device.isIOSSimulator {
+                if session == nil && (booting || (device.isAvailable && device.state == "Shutdown")) {
+                    action(
+                        "power", title: L10n.text(booting ? "Starting {0}" : "Start simulator {0}", device.name),
+                        loading: booting
+                    ) { model.bootSimulator(device) }
+                }
+                let pinned = model.pinnedSimulatorIDs.contains(device.id)
+                action(
+                    pinned ? "pin.fill" : "pin", title: L10n.text(pinned ? "Unpin {0}" : "Pin {0}", device.name),
+                    tint: pinned ? .accentColor : .secondary
+                ) { model.toggleSimulatorPin(device) }
+            }
+            if let project {
+                let title =
+                    session == nil ? L10n.text("Run on {0}", device.name) : L10n.text("Smart Run") + " · " + device.name
+                action(
+                    session == nil ? "play.fill" : "arrow.clockwise", title: title, tint: .accentColor,
+                    loading: checking || session?.state.isBusy == true
+                ) {
+                    model.smartRun(project, device: device)
+                }
+                .background(Color.accentColor.opacity(0.11), in: RoundedRectangle(cornerRadius: 8))
+                .disabled(
+                    booting || busy || !(session?.canRerun ?? device.isAvailable)
+                        || model.checkingLaunchDevice || model.simulatorToolBusy || model.manager.shuttingDown)
+            }
+        }
+        .padding(.horizontal, 8)
+        .background {
+            RoundedRectangle(cornerRadius: 9).fill(Color.accentColor)
+                .opacity(selected ? 0.12 : 0).animation(feedback, value: selected)
+        }
+        .modifier(PanelControlSurface())
+    }
+
     private func isExpanded(_ section: Int) -> Bool {
+        if !search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return true }
         switch section {
         case 1: return otherDevicesExpanded
         case 2: return simulatorsExpanded
@@ -239,17 +376,19 @@ private struct DevicePicker: View {
             section == 0
             ? L10n.text("Pinned") : (section == 1 ? L10n.text("Other Devices") : L10n.text("iOS Simulators"))
         let expanded = isExpanded(section)
-        if section == 0 {
+        if section == 0 || !search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             HStack {
                 Text(title)
                 Spacer()
                 Text("\(count)").monospacedDigit()
             }
             .font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
-            .padding(.leading, 42).padding(.trailing, 12).padding(.top, 10).padding(.bottom, 4)
+            .padding(.leading, 10).padding(.trailing, 12).padding(.top, 10).padding(.bottom, 4)
         } else {
             Button {
-                if section == 1 { otherDevicesExpanded.toggle() } else { simulatorsExpanded.toggle() }
+                withAnimation(feedback) {
+                    if section == 1 { otherDevicesExpanded.toggle() } else { simulatorsExpanded.toggle() }
+                }
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "chevron.right")
@@ -264,7 +403,7 @@ private struct DevicePicker: View {
                     Text("\(count)").monospacedDigit()
                 }
                 .font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
-                .padding(.leading, 22).padding(.trailing, 12)
+                .padding(.leading, 10).padding(.trailing, 12)
                 .frame(maxWidth: .infinity, minHeight: 30)
                 .contentShape(Rectangle())
             }
@@ -279,15 +418,6 @@ private struct DevicePicker: View {
             .fixedSize(horizontal: false, vertical: true).padding(.bottom, 10)
     }
 
-    private func runtimeTitle(_ device: SimulatorDevice) -> String {
-        let runtime = device.runtime ?? device.targetPlatform
-        // simctl runtime identifiers arrive as “iOS 26 5”.
-        if device.isIOSSimulator, runtime.hasPrefix("iOS ") {
-            return "iOS " + runtime.dropFirst(4).replacingOccurrences(of: " ", with: ".")
-        }
-        return runtime
-    }
-
     private func statusTitle(_ device: SimulatorDevice) -> String {
         switch device.state {
         case "Booted": return L10n.text("Running")
@@ -298,100 +428,158 @@ private struct DevicePicker: View {
     }
 }
 
-private struct DeviceChoiceRow: View {
-    let symbol: String
-    let title: String
-    let detail: String
-    let selected: Bool
-    let status: String?
-    let active: Bool
-    var canSelect = true
-    var pinned: Bool? = nil
-    var booting = false
-    var pin: (() -> Void)? = nil
-    var boot: (() -> Void)? = nil
-    let action: () -> Void
-    @State private var hovered = false
+struct TileDevicePicker: View {
+    @ObservedObject var model: AppModel
+    let project: Project
+    let close: () -> Void
+    @State private var search = ""
+    @FocusState private var focused: Bool
 
-    private var foreground: Color { selected ? .white : .primary }
-    private var secondaryForeground: Color { selected ? .white.opacity(0.75) : .secondary }
+    private var currentProject: Project {
+        model.store.projects.first(where: { $0.id == project.id }) ?? project
+    }
+
+    private enum Section: String, CaseIterable {
+        case pinned = "Pinned"
+        case phones = "Phones"
+        case simulators = "iOS Simulators"
+        case other = "Other Devices"
+    }
+
+    private func section(for device: SimulatorDevice) -> Section {
+        if device.isIOSSimulator {
+            return model.pinnedSimulatorIDs.contains(device.id) ? .pinned : .simulators
+        }
+        return device.isPhysical ? .phones : .other
+    }
+
+    private func choose(_ device: SimulatorDevice?) {
+        model.chooseDevice(device, for: currentProject)
+        close()
+    }
 
     var body: some View {
-        HStack(spacing: 0) {
-            Button(action: action) {
-                HStack(spacing: 8) {
-                    Image(systemName: "checkmark").font(.system(size: 11, weight: .semibold))
-                        .opacity(selected ? 1 : 0).frame(width: 12).accessibilityHidden(true)
-                    Image(systemName: symbol).font(.system(size: 14))
-                        .foregroundStyle(selected ? foreground : .secondary)
-                        .frame(width: 16).accessibilityHidden(true)
-                    Text(title).font(.system(size: 13, weight: selected ? .semibold : .regular))
-                        .lineLimit(1).truncationMode(.middle)
-                    Spacer(minLength: 6)
-                    if active || booting {
-                        Circle().fill(booting ? Color.orange : Color.green)
-                            .frame(width: 6, height: 6).accessibilityHidden(true)
+        let devices = model.simulators.devices.filter { $0.matches(search) }
+        let groups = Dictionary(grouping: devices, by: section(for:))
+        let rowsHeight = CGFloat(devices.count * 32 + groups.count * 24)
+        VStack(spacing: 5) {
+            HStack(spacing: 7) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+                TextField(L10n.text("Search devices"), text: $search)
+                    .textFieldStyle(.plain).focused($focused)
+                    .onSubmit {
+                        if devices.count == 1, let only = devices.first, only.isAvailable, !model.checkingLaunchDevice {
+                            choose(only)
+                        }
                     }
-                    Text(detail).font(.system(size: 12)).monospacedDigit()
-                        .foregroundStyle(secondaryForeground)
-                        .lineLimit(pinned == nil ? nil : 1)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(width: pinned == nil ? 210 : 78, alignment: .trailing)
+                if !search.isEmpty {
+                    Button {
+                        search = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                    }
+                    .accessibilityLabel(L10n.text("Clear search"))
                 }
-                .foregroundStyle(foreground)
-                .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
-                .padding(.trailing, 8)
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain).disabled(!canSelect)
-            .help("\(title) — \(detail)\(status.map { " — " + $0 } ?? "")")
-            .accessibilityElement(children: .ignore)
-            .accessibilityAddTraits(.isButton)
-            .accessibilityLabel("\(title), \(detail)\(status.map { ", " + $0 } ?? "")")
-            .accessibilityValue(selected ? L10n.text("Selected") : L10n.text("Not selected"))
+            .padding(.horizontal, 9).frame(height: 32)
+            .background(.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 8))
+            .padding(.horizontal, 3).padding(.top, 3)
+            if devices.isEmpty {
+                Text(
+                    L10n.text(
+                        model.simulators.refreshing
+                            ? "Searching for devices…" : search.isEmpty ? "No devices found" : "No matches")
+                )
+                .foregroundStyle(.secondary).padding(.vertical, 12)
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(Section.allCases, id: \.self) { section in
+                            if let group = groups[section] {
+                                Text(L10n.text(section.rawValue)).font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(.secondary).padding(.horizontal, 9).frame(height: 24)
+                                ForEach(group) { device in
+                                    row(device)
+                                }
+                            }
+                        }
+                    }
+                }.frame(height: min(264, rowsHeight))
+            }
+            Divider()
+            if let error = model.simulatorBootError ?? model.simulators.error {
+                Text(L10n.display(error)).font(.caption).lineLimit(2).help(error).foregroundStyle(.orange)
+            }
+            Button {
+                choose(nil)
+            } label: {
+                HStack {
+                    Label(L10n.text("Automatic"), systemImage: "sparkles")
+                    Spacer()
+                    if currentProject.deviceID == nil { Image(systemName: "checkmark") }
+                }.padding(.horizontal, 9).frame(height: 28).modifier(PanelControlSurface())
+            }
+            .disabled(model.checkingLaunchDevice)
+            .accessibilityValue(L10n.text(currentProject.deviceID == nil ? "Selected" : "Not selected"))
+            Button {
+                Task { await model.refreshDevices(for: currentProject) }
+            } label: {
+                HStack {
+                    Label(
+                        L10n.text(model.simulators.refreshing ? "Refreshing…" : "Refresh list"),
+                        systemImage: "arrow.clockwise")
+                    Spacer()
+                    if model.simulators.refreshing { ProgressView().controlSize(.small) }
+                }.padding(.horizontal, 9).frame(height: 28).modifier(PanelControlSurface())
+            }.disabled(model.simulators.refreshing)
+        }
+        .buttonStyle(.plain)
+        .padding(7).frame(width: 310)
+        .background(.regularMaterial)
+        .task {
+            focused = true
+            await model.refreshDevices(for: currentProject)
+        }
+    }
 
-            if pinned != nil {
-                // Only simulators need launch and pin columns. Other targets use this space for the full SDK version.
-                Group {
-                    if booting {
-                        ProgressView().controlSize(.mini)
-                            .accessibilityLabel(L10n.text("Starting {0}", "\(title)"))
-                    } else if let boot {
-                        Button(action: boot) {
-                            Image(systemName: "play.fill").font(.system(size: 10))
-                                .frame(width: 24, height: 28).contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain).foregroundStyle(selected ? foreground : Color.accentColor)
-                        .help(L10n.text("Start simulator {0}", "\(title)"))
-                        .accessibilityLabel(L10n.text("Start simulator {0}", "\(title)"))
-                    } else {
-                        Color.clear.accessibilityHidden(true)
+    private func row(_ device: SimulatorDevice) -> some View {
+        let selected = currentProject.deviceID == device.id
+        let booting = model.bootingSimulatorIDs.contains(device.id)
+        let active =
+            device.state == "Booted"
+            || model.manager.sessions[SessionKey(projectID: project.id, deviceID: device.id)]?.hasWork == true
+        return HStack(spacing: 0) {
+            Button {
+                choose(device)
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: device.symbol).frame(width: 16).accessibilityHidden(true)
+                    Text(device.name).lineLimit(1).truncationMode(.middle)
+                    Spacer(minLength: 3)
+                    if active {
+                        Circle().fill(.green).frame(width: 7, height: 7).accessibilityLabel(L10n.text("Running"))
                     }
-                }.frame(width: 24, height: 28)
-                Group {
-                    if let pin {
-                        Button(action: pin) {
-                            Image(systemName: pinned == true ? "pin.fill" : "pin")
-                                .font(.system(size: 11))
-                                .frame(width: 24, height: 28).contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(selected ? foreground : (pinned == true ? Color.accentColor : Color.secondary))
-                        .help(pinned == true ? L10n.text("Unpin {0}", "\(title)") : L10n.text("Pin {0}", "\(title)"))
-                        .accessibilityLabel(
-                            pinned == true ? L10n.text("Unpin {0}", "\(title)") : L10n.text("Pin {0}", "\(title)"))
-                    } else {
-                        Color.clear.accessibilityHidden(true)
-                    }
-                }.frame(width: 24, height: 28)
+                    if selected { Image(systemName: "checkmark").fontWeight(.semibold).accessibilityHidden(true) }
+                }
+                .padding(.horizontal, 9).frame(height: 32).contentShape(Rectangle())
+            }
+            .help("\(device.name) · \(device.runtimeTitle)")
+            .accessibilityValue(L10n.text(selected ? "Selected" : "Not selected"))
+            .disabled(!device.isAvailable || model.checkingLaunchDevice)
+            if device.isIOSSimulator && device.isAvailable && (booting || device.state == "Shutdown") {
+                Button {
+                    model.bootSimulator(device)
+                } label: {
+                    Group {
+                        if booting { ProgressView().controlSize(.small) } else { Image(systemName: "power") }
+                    }.frame(width: 30, height: 30).modifier(PanelControlSurface())
+                }
+                .disabled(booting)
+                .help(L10n.text("Start simulator {0}", device.name))
+                .accessibilityLabel(L10n.text(booting ? "Starting {0}" : "Start simulator {0}", device.name))
             }
         }
-        .padding(.leading, 8).padding(.trailing, 4)
-        .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
-        .background(
-            selected ? Color.accentColor : Color.primary.opacity(hovered ? 0.05 : 0),
-            in: RoundedRectangle(cornerRadius: 6)
-        )
-        .onHover { hovered = $0 }
+        .background(Color.accentColor.opacity(selected ? 0.13 : 0), in: RoundedRectangle(cornerRadius: 7))
+        .modifier(PanelControlSurface())
     }
 }

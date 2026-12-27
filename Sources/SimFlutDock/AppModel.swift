@@ -63,7 +63,7 @@ import UniformTypeIdentifiers
     }
     @Published var attachmentStatus = ""
     @Published var panelWindowBindings: [String: UUID] = [:]
-    @Published var panelWidth: CGFloat = 420
+    @Published var panelWidth: CGFloat = 344
     @Published var actualPanelSide: PanelSide?
     @Published var panelSide = PanelSide(rawValue: UserDefaults.standard.string(forKey: "panelSide") ?? "") ?? .above {
         didSet { UserDefaults.standard.set(panelSide.rawValue, forKey: "panelSide") }
@@ -81,14 +81,21 @@ import UniformTypeIdentifiers
     @Published private(set) var simulatorToolResult: String?
     @Published private(set) var simulatorToolProjectID: UUID?
     @Published var checkingTools = false
+    @Published var settingsDestination: SettingsDestination = .general
     var showSettings: () -> Void = {}
+    func showProjectSettings() {
+        settingsDestination = .projects
+        showSettings()
+    }
     var showLogs: () -> Void = {}
+    @Published var inspectedLogKey: SessionKey?
     var showPanel: () -> Void = {}
     var hidePanel: () -> Void = {}
     var quitApp: () -> Void = {}
     var dragPanel: (NSEvent) -> Void = { _ in }
     var bindWindow: (UUID) -> Void = { _ in }
     var resetPanel: () -> Void = {}
+    private var externalAppTask: Task<Void, Never>?
     private var subscriptions = Set<AnyCancellable>()
     @Published private(set) var projectIcons: [String: NSImage] = [:]
     private var loadedIconPaths = Set<String>()
@@ -117,7 +124,7 @@ import UniformTypeIdentifiers
                                 source, 0,
                                 [
                                     kCGImageSourceCreateThumbnailFromImageAlways: true,
-                                    kCGImageSourceThumbnailMaxPixelSize: 64,
+                                    kCGImageSourceThumbnailMaxPixelSize: 392,
                                     kCGImageSourceCreateThumbnailWithTransform: true,
                                 ] as CFDictionary)
                         else { continue }
@@ -145,8 +152,9 @@ import UniformTypeIdentifiers
     }
     func device(for project: Project) -> SimulatorDevice? {
         guard let id = project.deviceID else { return AutomaticDeviceSelection.device(from: simulators.devices) }
-        return simulators.devices.first { $0.id == id }
-            ?? manager.sessions[SessionKey(projectID: project.id, deviceID: id)]?.device
+        if let discovered = simulators.devices.first(where: { $0.id == id }) { return discovered }
+        let session = manager.sessions[SessionKey(projectID: project.id, deviceID: id)]
+        return session?.hasWork == true ? session?.device : nil
     }
     func sessionKey(for project: Project) -> SessionKey? {
         guard let deviceID = project.deviceID ?? device(for: project)?.id else { return nil }
@@ -158,12 +166,12 @@ import UniformTypeIdentifiers
     var selectedSessionKey: SessionKey? { store.selected.flatMap { sessionKey(for: $0) } }
     var selectedSession: FlutterSession? { selectedSessionKey.flatMap { manager.sessions[$0] } }
     var verticalPanel: Bool { actualPanelSide?.isVertical == true }
-    var panelHeight: CGFloat { verticalPanel ? 416 : horizontalPanelHeight }
+    var panelHeight: CGFloat { verticalPanel ? 324 : horizontalPanelHeight }
     var launchBusy: Bool { checkingLaunchDevice || selectedSession?.state.isBusy == true }
     var launchProgressMessage: String? {
         checkingLaunchDevice ? L10n.text("Searching for devices…") : selectedSession?.progressMessage
     }
-    var horizontalPanelHeight: CGFloat { launchBusy ? 70 : 48 }
+    var horizontalPanelHeight: CGFloat { 48 }
     var selectedDevice: SimulatorDevice? {
         store.selected.flatMap { device(for: $0) }
     }
@@ -188,14 +196,29 @@ import UniformTypeIdentifiers
     var launchMode: LaunchMode {
         return store.selected?.launch.mode ?? .debug
     }
-    func refreshDevices() async {
-        // Opening the picker or changing projects can overlap the startup scan.
-        // Wait so the new request isn't discarded by SimulatorService's busy guard.
-        while simulators.refreshing {
-            do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+    private var deviceScan: (project: Project?, sdk: String, task: Task<Void, Never>)?
+    func refreshDevices(for target: Project? = nil) async {
+        // The picker and Run can request the same discovery at the same time.
+        while let scan = deviceScan {
+            await scan.task.value
+            let requested = target ?? store.selected
+            if scan.project?.id == requested?.id, scan.project?.path == requested?.path,
+                scan.project?.sdkPath == requested?.sdkPath, scan.sdk == globalSDK
+            {
+                return
+            }
         }
         guard !Task.isCancelled else { return }
-        await simulators.refresh(project: store.selected, globalSDK: globalSDK)
+        let project = target ?? store.selected
+        let sdk = globalSDK
+        let task = Task {
+            defer { deviceScan = nil }
+            // SessionManager may be refreshing after a launch.
+            while simulators.refreshing { try? await Task.sleep(for: .milliseconds(100)) }
+            await simulators.refresh(project: project, globalSDK: sdk)
+        }
+        deviceScan = (project, sdk, task)
+        await task.value
     }
     func toggleSimulatorPin(_ device: SimulatorDevice) {
         guard device.isIOSSimulator else { return }
@@ -219,20 +242,90 @@ import UniformTypeIdentifiers
             }
         }
     }
+    func followSession(windowTitle: String) {
+        guard !checkingLaunchDevice, !simulatorToolBusy, !manager.shuttingDown, externalAppTask == nil,
+            manager.foregroundIDs.isEmpty,
+            let key = AutomaticPanelBinding.session(
+                for: windowTitle, devices: simulators.devices,
+                active: manager.sessions.compactMap { $0.value.hasWork ? $0.key : nil }),
+            key != selectedSessionKey, let session = manager.sessions[key], let device = session.device,
+            store.projects.contains(where: { $0.id == key.projectID })
+        else { return }
+        // Selecting normally would raise the simulator again and feed back into focus tracking.
+        if store.selectedID != key.projectID { store.select(key.projectID) }
+        setTarget(device)
+    }
+    func selectProject(_ project: Project) -> Bool {
+        guard !manager.shuttingDown, !checkingLaunchDevice, !simulatorToolBusy,
+            store.projects.contains(where: { $0.id == project.id })
+        else { return false }
+        if store.selectedID != project.id { store.select(project.id) }
+        return true
+    }
+    func chooseDevice(_ device: SimulatorDevice?, for project: Project) {
+        guard selectProject(project) else { return }
+        chooseDevice(device)
+    }
+    func showRunningApp(_ project: Project, on device: SimulatorDevice) {
+        let key = SessionKey(projectID: project.id, deviceID: device.id)
+        guard device.isIOSSimulator, let session = manager.sessions[key], session.state == .running,
+            selectProject(project)
+        else { return }
+        externalAppTask?.cancel()
+        externalAppTask = nil
+        if store.selected?.deviceID != device.id { setTarget(device) }
+        let launchID = session.launchID
+        Task {
+            guard selectedSessionKey == key, session.launchID == launchID else { return }
+            await manager.foreground(key)
+            guard selectedSessionKey == key, session.launchID == launchID, session.state == .running else { return }
+            revealSimulator(device)
+        }
+    }
+    func showExternalApp(on device: SimulatorDevice, bundleID: String) {
+        // The simulator can also host an unrelated managed session. Ignore its focus event.
+        externalAppTask?.cancel()
+        externalAppTask = Task {
+            defer { if !Task.isCancelled { externalAppTask = nil } }
+            do {
+                try Task.checkCancellation()
+                try await simulators.foreground(deviceID: device.id, bundleID: bundleID)
+                try Task.checkCancellation()
+                revealSimulator(device)
+            } catch {
+                guard !Task.isCancelled else { return }
+                message = L10n.text("Could not bring the app to the foreground: {0}", error.localizedDescription)
+            }
+        }
+    }
+    private func revealSimulator(_ device: SimulatorDevice) {
+        tracker.refresh()
+        let windows = tracker.matching(device, knownDevices: simulators.devices)
+        if windows.count == 1 { tracker.reveal(windows[0]) }
+    }
     func chooseDevice(_ device: SimulatorDevice?) {
+        guard !checkingLaunchDevice, !simulatorToolBusy, !manager.shuttingDown else { return }
+        setTarget(device)
+    }
+    private func setTarget(_ device: SimulatorDevice?) {
         guard var project = store.selected else { return }
+        if let device, project.deviceID != device.id,
+            let active = manager.sessions[SessionKey(projectID: project.id, deviceID: device.id)],
+            active.hasWork, let mode = active.launchProject?.launch.mode
+        {
+            project.launch.setMode(mode)
+        }
         project.deviceID = device?.id
         project.deviceIsPhysical = device?.isPhysical
         project.devicePlatform = device?.targetPlatform
         if !project.launch.mode.supports(device) { project.launch.setMode(.debug) }
         store.update(project)
-        tracker.refresh()
-        if let key = selectedSessionKey { Task { await manager.foreground(key) } }
     }
-    func chooseLaunchMode(_ mode: LaunchMode) {
-        guard var project = store.selected, mode.supports(selectedDevice) else {
-            return
-        }
+    func chooseLaunchMode(_ mode: LaunchMode, for target: Project? = nil) {
+        guard !checkingLaunchDevice, !manager.shuttingDown, !simulatorToolBusy,
+            let id = target?.id ?? store.selectedID, var project = store.projects.first(where: { $0.id == id }),
+            mode.supports(device(for: project)), project.launch.mode != mode
+        else { return }
         project.launch = project.launch.usingProjectDefaults(mode: mode)
         store.update(project)
     }
@@ -267,16 +360,8 @@ import UniformTypeIdentifiers
         Task { await refreshDevices() }
     }
     func select(_ project: Project) {
-        store.select(project.id)
-        tracker.refresh()
+        guard selectProject(project) else { return }
         Task { await refreshDevices() }
-        let key = selectedSessionKey
-        Task {
-            if let key { await manager.foreground(key) }
-            guard store.selectedID == project.id, selectedSessionKey == key else { return }
-            let windows = tracker.matching(selectedDevice, knownDevices: simulators.devices)
-            if !standalonePanel, windows.count == 1 { tracker.raise(windows[0]) }
-        }
     }
     func openProject(replacing: UUID? = nil) {
         let picker = NSOpenPanel()
@@ -286,13 +371,24 @@ import UniformTypeIdentifiers
         picker.message = L10n.text("Select a Flutter project folder.")
         picker.begin { [weak self] response in
             guard response == .OK, let url = picker.url else { return }
-            MainActor.assumeIsolated {
-                do {
-                    _ = try self?.store.open(url, replacing: replacing)
-                    Task { await self?.refreshDevices() }
-                } catch { self?.message = error.localizedDescription }
+            MainActor.assumeIsolated { self?.openProject(at: url, replacing: replacing) }
+        }
+    }
+    private func openProject(at url: URL, replacing: UUID?) {
+        // The user can start a session or remove the entry while the folder picker is open.
+        if let replacing {
+            guard store.projects.contains(where: { $0.id == replacing }) else { return }
+            guard !manager.hasActiveSessions(for: replacing), !simulatorToolBusy, !checkingLaunchDevice,
+                !manager.shuttingDown
+            else {
+                message = L10n.text("Wait for the Flutter operation to finish, then try again.")
+                return
             }
         }
+        do {
+            try store.open(url, replacing: replacing)
+            Task { await refreshDevices() }
+        } catch { message = error.localizedDescription }
     }
     func chooseSDK(_ completion: @escaping (String) -> Void) {
         let picker = NSOpenPanel()
@@ -315,26 +411,74 @@ import UniformTypeIdentifiers
         }
         return selectedSession.map { $0.canRun || $0.canRerun } ?? true
     }
-    func run() {
+    func smartRun(_ project: Project, device: SimulatorDevice? = nil) {
+        let switched = store.selectedID != project.id
+        guard selectProject(project) else { return }
+        if let device { setTarget(device) }
+        launch(smart: true, refresh: switched, foreground: false)
+    }
+    func reloadTargets(for project: Project) -> [FlutterSession] {
+        guard !manager.shuttingDown, !simulatorToolBusy, !checkingLaunchDevice else { return [] }
+        var targets: [FlutterSession] = []
+        for (key, session) in manager.sessions where key.projectID == project.id && session.canRestart {
+            guard !manager.rerunningIDs.contains(key), !manager.foregroundIDs.contains(key) else { return [] }
+            if session.appID != nil { targets.append(session) }
+        }
+        return targets
+    }
+    func reloadAll(_ project: Project) {
+        for session in reloadTargets(for: project) { session.restart(full: false) }
+    }
+    func smartRun() { launch(smart: true) }
+    func run() { launch(smart: false) }
+    private func launch(smart: Bool, refresh: Bool = false, foreground: Bool = true) {
         guard canRunOrRerun else { return }
         guard let selectedProject = store.selected else {
             openProject()
             return
         }
         message = nil
+        // A live debug connection already identifies the device. Keep the picker in front.
+        if smart, let session = selectedSession, session.canRestart,
+            let device = session.device, selectedProject.deviceID == device.id,
+            selectedProject.launch == session.launchProject?.launch,
+            let key = selectedSessionKey
+        {
+            if foreground, device.isIOSSimulator {
+                let launchID = session.launchID
+                Task {
+                    await manager.foreground(key)
+                    guard selectedSessionKey == key, session.launchID == launchID, session.canRestart,
+                        store.selected?.launch == selectedProject.launch,
+                        canRunOrRerun
+                    else { return }
+                    manager.smartRun(project: selectedProject, device: device, globalSDK: globalSDK)
+                }
+            } else {
+                manager.smartRun(project: selectedProject, device: device, globalSDK: globalSDK)
+            }
+            return
+        }
+        let launchID = selectedSession?.launchID
+        let sdk = globalSDK
+        let updating = selectedSession?.canRerun == true
         checkingLaunchDevice = true
         Task {
             defer { checkingLaunchDevice = false }
-            if simulators.refreshing || selectedDevice.map({ !simulators.currentDeviceIDs.contains($0.id) }) != false {
+            if refresh || simulators.refreshing
+                || selectedDevice.map({ !simulators.currentDeviceIDs.contains($0.id) }) != false
+            {
                 await refreshDevices()
             }
             guard var project = store.selected, project.id == selectedProject.id,
-                project.deviceID == selectedProject.deviceID, !simulatorToolBusy
+                project.deviceID == selectedProject.deviceID, project.path == selectedProject.path,
+                project.launch == selectedProject.launch, project.sdkPath == selectedProject.sdkPath,
+                sdk == globalSDK, !simulatorToolBusy, !manager.shuttingDown
             else { return }
             let currentDevices = simulators.devices.filter { simulators.currentDeviceIDs.contains($0.id) }
             if let id = project.deviceID, !currentDevices.contains(where: { $0.id == id }) {
                 message = L10n.text(
-                    "The saved device is unavailable. Reconnect it or select another device in the panel.")
+                    "The saved device is unavailable. Reconnect it or select another device on the project tile.")
                 if let error = simulators.error { message = (message ?? "") + "\n\n" + error }
                 return
             }
@@ -348,13 +492,23 @@ import UniformTypeIdentifiers
                 if let error = simulators.error { message = (message ?? "") + "\n\n" + error }
                 return
             }
+            // Stop or another launch during discovery supersedes the pending command.
+            let key = SessionKey(projectID: project.id, deviceID: device.id)
+            let current = manager.sessions[key]
+            if updating {
+                guard current?.launchID == launchID, current?.canRerun == true else { return }
+            } else if current?.canRun == false {
+                return
+            }
             // Keep an automatic launch selected even if device discovery changes order.
             project.deviceID = device.id
             project.deviceIsPhysical = device.isPhysical
             project.devicePlatform = device.targetPlatform
             project.launch = project.launch.usingProjectDefaults()
             store.update(project)
-            if manager.sessions[SessionKey(projectID: project.id, deviceID: device.id)]?.canRerun == true {
+            if smart {
+                manager.smartRun(project: project, device: device, globalSDK: globalSDK)
+            } else if manager.sessions[key]?.canRerun == true {
                 manager.rerun(project: project, device: device, globalSDK: globalSDK)
             } else {
                 manager.run(project: project, device: device, globalSDK: globalSDK)
@@ -367,11 +521,13 @@ import UniformTypeIdentifiers
         if !NSWorkspace.shared.open(url) { message = L10n.text("Could not open DevTools in the browser.") }
     }
     func restart(full: Bool) {
-        guard let key = selectedSessionKey, let session = selectedSession,
-            !manager.foregroundIDs.contains(key)
+        guard let key = selectedSessionKey, let session = selectedSession, session.canRestart,
+            !checkingLaunchDevice, !manager.shuttingDown, !manager.foregroundIDs.contains(key)
         else { return }
+        let launchID = session.launchID
         Task {
             await manager.foreground(key)
+            guard session.launchID == launchID, !manager.shuttingDown else { return }
             session.restart(full: full)
         }
     }
@@ -396,6 +552,7 @@ import UniformTypeIdentifiers
         store.clearSavedProjects()
         for id in Array(manager.sessions.keys) { manager.removeInactiveSession(id) }
     }
+    func dismissToolResult() { simulatorToolResult = nil }
     func openProjectDataFolder(_ projectID: UUID) { projectAction(.dataFolder, projectID: projectID) }
     func resetProjectPermissions(_ projectID: UUID) { projectAction(.resetPermissions, projectID: projectID) }
     private func projectAction(_ action: ProjectAction, projectID: UUID) {

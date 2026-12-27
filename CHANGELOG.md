@@ -1,5 +1,14 @@
 # Changelog / История изменений
 
+## [1.1.0] — 2026-12-28
+
+- Choose a project first, then select a device and launch mode on its tile. Pick one of three sizes, a row or a grid, and whether to show controls on hover.
+  Выбирайте устройство и режим запуска на плитке проекта. В настройках доступны три размера плиток, ряд или сетка и показ кнопок при наведении.
+- Smart Run starts the selected target and picks Hot Reload, Hot Restart or Rerun for updates. Manual actions remain available. Reload all active Debug sessions of one project from its device list.
+  Умный запуск выбирает Hot Reload, Hot Restart или Rerun для конкретной сессии. Действия доступны и вручную. В списке устройств можно обновить все активные Debug-сессии проекта.
+- Improved panel placement, Dart log handling and session isolation. MCP checks the actual launch mode and validates a rerun before stopping a session.
+  Улучшены размещение панели, обработка логов Dart и изоляция сессий. MCP учитывает режим работающей сессии и проверяет параметры повторного запуска до её остановки.
+
 ## [1.0.10] — 2026-10-25
 
 - Added log search, error filtering, pause/resume scrolling, source links, and diagnostic report copying.

@@ -67,16 +67,26 @@ final class StoreTests: XCTestCase {
         XCTAssertEqual(relocated.path, b.path)
     }
     @MainActor func testCorruptStoreDoesNotOverwriteEvidence() async throws {
+        try checkPreservation(of: Data("invalid".utf8))
+    }
+    @MainActor func testDuplicateProjectIDsPreserveArchiveUntilRecovery() throws {
+        let first = Project(name: "A", path: "/A")
+        var second = Project(name: "B", path: "/B")
+        second.id = first.id
+        try checkPreservation(of: JSONEncoder().encode(["projects": [first, second]]))
+    }
+    @MainActor private func checkPreservation(of original: Data) throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: file) }
-        try Data("invalid".utf8).write(to: file)
+        try original.write(to: file)
         let store = ProjectStore(file: file)
         XCTAssertNotNil(store.persistenceError)
+        XCTAssertTrue(store.projects.isEmpty)
         store.selectedID = UUID()
-        XCTAssertEqual(try String(contentsOf: file), "invalid")
+        XCTAssertEqual(try Data(contentsOf: file), original)
         let backup = try XCTUnwrap(store.recoverPersistence())
         defer { try? FileManager.default.removeItem(at: backup) }
-        XCTAssertEqual(try String(contentsOf: backup), "invalid")
+        XCTAssertEqual(try Data(contentsOf: backup), original)
         XCTAssertNil(ProjectStore(file: file).persistenceError)
     }
     func testRejectsNonFlutterFolder() { XCTAssertThrowsError(try ProjectStore.validate(URL(fileURLWithPath: "/tmp"))) }

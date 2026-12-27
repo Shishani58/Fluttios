@@ -203,6 +203,14 @@ enum AndroidDeviceCommand {
         return project
     }
 
+    private func rerunProject(for session: FlutterSession) -> Project? {
+        guard session.canRerun, let device = session.device else { return nil }
+        let project =
+            store == nil ? session.launchProject : store?.projects.first { $0.id == session.projectID }
+        guard let project, project.launch.mode.supports(device) else { return nil }
+        return project
+    }
+
     private func extendedCommand(_ tool: String, _ args: [String: Any]) async throws -> [String: Any] {
         let starting = tool == "start_session"
         var keys: Set<String> =
@@ -232,18 +240,20 @@ enum AndroidDeviceCommand {
         }
         guard !manager.shuttingDown else { return failure("SHUTTING_DOWN", "Fluttios is shutting down.") }
         let project: Project
+        let targetDevice: SimulatorDevice
         let session: FlutterSession
-        let launch: UUID?
+        let launch: UUID
         if starting {
             project = try findProject(args)
             guard
-                manager.simulators.devices.contains(where: {
+                let device = manager.simulators.devices.first(where: {
                     $0.id == args["device_id"] as? String && $0.isAvailable
                         && manager.simulators.currentDeviceIDs.contains($0.id)
                 })
             else { return failure("DEVICE_UNAVAILABLE", "List devices for this project before starting.") }
-            session = manager.session(for: project.id, deviceID: args["device_id"] as! String)
-            launch = nil
+            targetDevice = device
+            session = manager.session(for: project.id, deviceID: device.id)
+            launch = session.launchID
             guard session.canRun else {
                 return failure(
                     "ACTION_UNAVAILABLE", "This session already has work. Inspect it before rerunning.", session)
@@ -251,30 +261,28 @@ enum AndroidDeviceCommand {
         } else {
             session = try findSession(args)
             launch = UUID(uuidString: args["launch_id"] as! String)!
-            guard session.launchID == launch else {
+            guard session.launchID == launch, let device = session.device else {
                 return failure("STALE_LAUNCH", "Read the session's current launch.", session)
             }
-            guard let saved = store?.projects.first(where: { $0.id == session.projectID }) ?? session.launchProject
-            else {
-                return failure("PROJECT_NOT_FOUND", "The launch project is unavailable.", session)
-            }
-            project = saved
+            targetDevice = device
             if tool == "rerun_session" {
-                guard session.canRerun else {
-                    return failure("ACTION_UNAVAILABLE", "Rerun is unavailable in this state.", session)
+                guard let saved = rerunProject(for: session) else {
+                    return failure(
+                        "ACTION_UNAVAILABLE", "Rerun is unavailable for this session or saved launch mode.", session)
                 }
+                project = saved
             } else {
-                guard session.state == .running, let device = session.device,
+                guard session.state == .running, let launched = session.launchProject,
                     device.isIOSSimulator || device.targetPlatform.hasPrefix("android")
                 else {
                     return failure(
                         "ACTION_UNAVAILABLE", "This action requires a running iOS Simulator or Android session.",
                         session)
                 }
+                project = launched
             }
         }
-        let key = SessionKey(
-            projectID: project.id, deviceID: starting ? args["device_id"] as! String : session.device!.id)
+        let key = SessionKey(projectID: project.id, deviceID: targetDevice.id)
         guard !busySessions.contains(session.id), !manager.rerunningIDs.contains(key),
             !manager.foregroundIDs.contains(key)
         else { return failure("BUSY", "Another operation is in progress.", session) }
@@ -288,6 +296,13 @@ enum AndroidDeviceCommand {
         let command = Command(fingerprint)
         commands[requestID] = command
         commandOrder.append(requestID)
+        // Reserve this launch before yielding, just like explicit Stop and Hot Restart.
+        if tool == "rerun_session", !manager.rerun(project: project, device: targetDevice, globalSDK: globalSDK()) {
+            let result = failure("COMMAND_FAILED", session.error ?? "Rerun could not start.", session)
+            command.task = Task { result }
+            command.completed = true
+            return result
+        }
         busySessions.insert(session.id)
         command.task = Task { [self] in
             defer {
@@ -297,27 +312,29 @@ enum AndroidDeviceCommand {
             do {
                 if starting {
                     while manager.simulators.refreshing { try? await Task.sleep(nanoseconds: 20_000_000) }
-                    await manager.simulators.refresh(project: project, globalSDK: globalSDK())
+                    let sdk = globalSDK()
+                    await manager.simulators.refresh(project: project, globalSDK: sdk)
                     guard
                         let device = manager.simulators.devices.first(where: {
                             $0.id == key.deviceID && $0.isAvailable
                                 && manager.simulators.currentDeviceIDs.contains($0.id)
                         })
                     else { return failure("DEVICE_UNAVAILABLE", "Device not discovered. List devices again.", session) }
-                    guard session.canRun, !manager.shuttingDown, !manager.rerunningIDs.contains(key),
-                        !manager.foregroundIDs.contains(key), manager.sessions[key] === session
+                    guard session.launchID == launch, session.canRun, !manager.shuttingDown,
+                        !manager.rerunningIDs.contains(key), !manager.foregroundIDs.contains(key),
+                        manager.sessions[key] === session
                     else {
                         return failure("BUSY", "The session changed during discovery.", session)
                     }
-                    _ = try project.launch.validatedArguments(for: device)
-                    manager.run(project: project, device: device, globalSDK: globalSDK())
+                    guard let saved = store?.projects.first(where: { $0.id == project.id }),
+                        saved.path == project.path, saved.launch == project.launch, saved.sdkPath == project.sdkPath,
+                        globalSDK() == sdk
+                    else { return failure("BUSY", "The saved launch settings changed during discovery.", session) }
+                    _ = try saved.launch.validatedArguments(for: device)
+                    manager.run(project: saved, device: device, globalSDK: sdk)
                     return success(["status": "started", "request_id": requestID, "session": snapshot(session)])
                 }
-                guard session.launchID == launch, let device = session.device else {
-                    return failure("STALE_LAUNCH", "The launch changed before execution.", session)
-                }
                 if tool == "rerun_session" {
-                    manager.rerun(project: project, device: device, globalSDK: globalSDK())
                     let deadline = Date().addingTimeInterval(25)
                     while session.launchID == launch && manager.rerunningIDs.contains(key) && Date() < deadline {
                         try? await Task.sleep(nanoseconds: 20_000_000)
@@ -329,8 +346,11 @@ enum AndroidDeviceCommand {
                     }
                     return success(["status": "started", "request_id": requestID, "session": snapshot(session)])
                 }
-                var target = device
-                if device.isIOSSimulator { target = try await manager.simulators.currentSimulator(id: device.id) }
+                guard session.launchID == launch, session.state == .running else {
+                    return failure("STALE_LAUNCH", "The launch changed before execution.", session)
+                }
+                var target = targetDevice
+                if target.isIOSSimulator { target = try await manager.simulators.currentSimulator(id: target.id) }
                 guard session.launchID == launch, session.state == .running else {
                     return failure("STALE_LAUNCH", "The launch changed before execution.", session)
                 }
@@ -495,7 +515,9 @@ enum AndroidDeviceCommand {
             if session.canRestart && session.appID != nil { actions += ["hot_reload", "hot_restart"] }
             if session.canStop { actions.append("stop_session") }
             let key = session.device.map { SessionKey(projectID: session.projectID, deviceID: $0.id) }
-            if session.canRerun, let key, !manager.rerunningIDs.contains(key), !manager.foregroundIDs.contains(key) {
+            if rerunProject(for: session) != nil, let key, !manager.rerunningIDs.contains(key),
+                !manager.foregroundIDs.contains(key)
+            {
                 actions.append("rerun_session")
             }
             if session.state == .running, let device = session.device,

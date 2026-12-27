@@ -10,7 +10,51 @@ struct LogsView: View {
     @FocusState private var searchFocused: Bool
     @AppStorage("logSourceEditor") private var editor = "default"
 
-    private var entries: [LogEntry] { model.selectedSession?.logs ?? [] }
+    // Reading another session's logs must not retarget Run or Stop.
+    private var logSession: FlutterSession? {
+        model.inspectedLogKey.flatMap { model.manager.sessions[$0] } ?? model.selectedSession
+    }
+    private var logSource: some View {
+        let session = logSession
+        let project = model.store.projects.first { $0.id == session?.projectID } ?? model.store.selected
+        let device = session?.device ?? model.selectedDevice
+        let mode = session?.launchProject?.launch.mode ?? model.launchMode
+        let label = project.map { model.store.label($0) } ?? L10n.text("Select a project")
+        let title = [label, device?.name, mode.title].compactMap { $0 }.joined(separator: " · ")
+        return Menu {
+            ForEach(model.store.projects) { project in
+                let sessions = model.manager.deviceSessions(for: project.id)
+                if !sessions.isEmpty {
+                    Section(model.store.label(project)) {
+                        ForEach(sessions) { source in
+                            if let device = source.device {
+                                let duplicate = sessions.filter { $0.device?.name == device.name }.count > 1
+                                let name = duplicate ? "\(device.name) · \(device.id)" : device.name
+                                let title = "\(name) · \(source.launchProject?.launch.mode.title ?? source.state.title)"
+                                Button {
+                                    model.inspectedLogKey = SessionKey(projectID: project.id, deviceID: device.id)
+                                } label: {
+                                    if source.id == session?.id {
+                                        Label(title, systemImage: "checkmark")
+                                    } else {
+                                        Text(title)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } label: {
+            Text(title)
+                .lineLimit(1).truncationMode(.middle)
+        }
+        .disabled(model.manager.sessions.isEmpty)
+        .accessibilityLabel(L10n.text("Log session"))
+        .accessibilityValue(title)
+        .frame(maxWidth: 456, alignment: .leading)
+    }
+    private var entries: [LogEntry] { logSession?.logs ?? [] }
     private var visibleEntries: [LogEntry] {
         LogDiagnostics.filtered(entries, query: query, errorsOnly: errorsOnly)
     }
@@ -19,15 +63,12 @@ struct LogsView: View {
         let filtered = visibleEntries
         VStack(spacing: 0) {
             HStack(spacing: 16) {
-                ProjectMenu(model: model)
-                    .frame(maxWidth: 180, alignment: .leading)
-                DeviceMenu(model: model)
-                    .frame(maxWidth: 260, alignment: .leading)
+                logSource
                 Spacer(minLength: 0)
                 Button {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(
-                        model.selectedSession?.logs.map { $0.text }.joined(separator: "\n") ?? "", forType: .string)
+                        entries.map { $0.text }.joined(separator: "\n"), forType: .string)
                 } label: {
                     Label(L10n.text("Copy all logs"), systemImage: "doc.on.doc")
                 }
@@ -37,11 +78,13 @@ struct LogsView: View {
                 Button(action: copyReport) {
                     Label(L10n.text("Error report"), systemImage: "doc.badge.ellipsis")
                 }
-                    .labelStyle(.iconOnly)
-                    .help(L10n.text("Copy error report"))
-                    .accessibilityLabel(L10n.text("Copy error report"))
-                    .disabled(entries.isEmpty)
-                Button { model.selectedSession?.clearLogs() } label: {
+                .labelStyle(.iconOnly)
+                .help(L10n.text("Copy error report"))
+                .accessibilityLabel(L10n.text("Copy error report"))
+                .disabled(entries.isEmpty)
+                Button {
+                    logSession?.clearLogs()
+                } label: {
                     Label(L10n.text("Clear"), systemImage: "trash")
                 }
                 .labelStyle(.iconOnly)
@@ -60,7 +103,9 @@ struct LogsView: View {
                         .accessibilityLabel(L10n.text("Search logs"))
                         .focused($searchFocused)
                     if !query.isEmpty {
-                        Button { query = "" } label: {
+                        Button {
+                            query = ""
+                        } label: {
                             Image(systemName: "xmark.circle.fill")
                         }
                         .buttonStyle(.plain)
@@ -70,9 +115,10 @@ struct LogsView: View {
                 }
                 .padding(.horizontal, 8).padding(.vertical, 6)
                 .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
-                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(
-                    searchFocused ? Color.accentColor : Color.primary.opacity(0.12),
-                    lineWidth: searchFocused ? 2 : 1))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6).strokeBorder(
+                        searchFocused ? Color.accentColor : Color.primary.opacity(0.12),
+                        lineWidth: searchFocused ? 2 : 1))
                 Toggle(L10n.text("Errors only"), isOn: $errorsOnly)
                     .toggleStyle(.checkbox)
                     .fixedSize()
@@ -93,11 +139,14 @@ struct LogsView: View {
                             .font(.system(size: 28)).foregroundStyle(.secondary).accessibilityHidden(true)
                         Text(L10n.text(entries.isEmpty ? "No logs yet" : "No matching logs"))
                             .font(.headline)
-                        Text(L10n.text(entries.isEmpty
-                            ? "Logs will appear here after you press Run in the panel."
-                            : "Try another search or turn off the error filter."))
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
+                        Text(
+                            L10n.text(
+                                entries.isEmpty
+                                    ? "Select a device with logs or use Smart Run to start a session."
+                                    : "Try another search or turn off the error filter.")
+                        )
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
                         if !entries.isEmpty {
                             Button(L10n.text("Reset filters")) {
                                 query = ""
@@ -109,9 +158,9 @@ struct LogsView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     LogConsole(
-                        entries: filtered, sessionID: model.selectedSession?.id,
+                        entries: filtered, sessionID: logSession?.id,
                         followLogs: followLogs,
-                        projectPath: model.selectedSession?.launchProject?.path ?? model.store.selected?.path,
+                        projectPath: logSession?.launchProject?.path ?? model.store.selected?.path,
                         editor: editor)
                 }
             }
@@ -123,7 +172,8 @@ struct LogsView: View {
                     .monospacedDigit()
                 Image(systemName: "info.circle")
                     .help(L10n.text("Up to 2000 entries per session • quitting the app requires a new Run"))
-                    .accessibilityLabel(L10n.text("Up to 2000 entries per session • quitting the app requires a new Run"))
+                    .accessibilityLabel(
+                        L10n.text("Up to 2000 entries per session • quitting the app requires a new Run"))
                 Spacer(minLength: 12)
                 Picker(L10n.text("Open source in"), selection: $editor) {
                     Text(L10n.text("Default editor")).tag("default")
@@ -146,7 +196,7 @@ struct LogsView: View {
         }
         .frame(minWidth: 700, minHeight: 400)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .onChange(of: model.selectedSession?.id) { _, _ in followLogs = true }
+        .onChange(of: logSession?.id) { _, _ in followLogs = true }
         .background {
             Button("") { searchFocused = true }
                 .keyboardShortcut("f", modifiers: .command)
@@ -155,7 +205,7 @@ struct LogsView: View {
     }
 
     private func copyReport() {
-        guard let session = model.selectedSession else { return }
+        guard let session = logSession else { return }
         let project = session.launchProject ?? model.store.selected
         let configuration = project?.launch
         let device = session.device

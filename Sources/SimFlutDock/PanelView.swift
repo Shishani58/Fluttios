@@ -4,11 +4,14 @@ import SwiftUI
 
 struct SessionButtons: View {
     @ObservedObject var model: AppModel
-    var compact = false
+    var panel: PanelMetrics?
+    private var compact: Bool { panel != nil }
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
         Group {
-            if compact {
-                buttons.labelStyle(.iconOnly).buttonStyle(PanelButtonStyle())
+            if let panel {
+                buttons.labelStyle(PanelLabelStyle()).buttonStyle(PanelButtonStyle(width: panel.stop))
             } else {
                 buttons.buttonStyle(.bordered).controlSize(.small)
             }
@@ -27,73 +30,122 @@ struct SessionButtons: View {
             Image(systemName: regular)
         }
     }
-    private var rerunIcon: some View {
-        ZStack(alignment: .topLeading) {
-            Image(systemName: "play.fill")
-                .font(.system(size: 12, weight: .medium))
-                .frame(width: 14, height: 14)
-            Image(systemName: "arrow.clockwise")
-                .font(.system(size: 9, weight: .medium))
-                .frame(width: 9, height: 9)
-                .offset(x: 9, y: 9)
-        }
-        .frame(width: 18, height: 18)
-        .accessibilityHidden(true)
+
+    private var running: Bool { model.selectedSession?.hasWork == true }
+    private var smartHelp: String {
+        let action =
+            running
+            ? L10n.text("Smart Run — update the app, restarting or rebuilding if needed")
+            : L10n.text("Run — start a new {0} session on the selected device", model.launchMode.title)
+        guard let device = model.selectedDevice else { return action }
+        return "\(action)\n\(device.name) · \(model.launchMode.title)"
     }
+
+    private var smartButton: some View {
+        Button {
+            model.smartRun()
+        } label: {
+            Label {
+                Text(L10n.text("Smart Run"))
+            } icon: {
+                if model.launchBusy {
+                    if reduceMotion {
+                        sessionIcon("hourglass", regular: "hourglass")
+                    } else {
+                        ProgressView().controlSize(.small).environment(\.isEnabled, true).frame(width: 18, height: 18)
+                    }
+                } else if running {
+                    sessionIcon("arrow.clockwise", regular: "arrow.clockwise")
+                } else {
+                    sessionIcon("play.fill", regular: "play.fill")
+                }
+            }
+            .foregroundStyle(Color.accentColor)
+            .animation(reduceMotion ? nil : PanelMetrics.feedback, value: model.launchBusy)
+            .frame(width: panel?.run, height: compact ? PanelMetrics.controlHeight : nil)
+            .contentShape(Rectangle())
+        }
+        .disabled(!model.canRunOrRerun)
+        .help(model.launchProgressMessage ?? smartHelp)
+        .accessibilityLabel(L10n.text("Smart Run"))
+        .accessibilityValue(model.launchProgressMessage ?? smartHelp)
+    }
+
+    private var manualMenu: some View {
+        Menu {
+            Button(L10n.text("Automatic")) { model.smartRun() }
+                .disabled(!model.canRunOrRerun)
+            Divider()
+            Button(L10n.text("Hot Reload")) { model.restart(full: false) }
+                .disabled(model.selectedSession?.canRestart != true)
+                .help(L10n.text("Hot Reload — preserve Dart state"))
+            Button(L10n.text("Hot Restart")) { model.restart(full: true) }
+                .disabled(model.selectedSession?.canRestart != true)
+                .help(L10n.text("Hot Restart — reset Dart state. After native code changes, use Rerun."))
+            Button(L10n.text(running ? "Rerun" : "Run")) { model.run() }
+                .disabled(!model.canRunOrRerun)
+        } label: {
+            if compact {
+                Color.clear.contentShape(Rectangle())
+            } else {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+            }
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .accessibilityLabel(L10n.text("Launch actions"))
+        .help(L10n.text("Launch actions"))
+        .disabled(model.launchBusy)
+    }
+
     private var buttons: some View {
         Group {
-            Button {
-                model.run()
-            } label: {
-                Label {
-                    Text(model.selectedSession?.hasWork == true ? "Rerun" : "Run")
-                } icon: {
-                    if model.checkingLaunchDevice {
-                        ProgressView().controlSize(.small).frame(width: 18, height: 18)
-                    } else if model.selectedSession?.hasWork == true {
-                        rerunIcon
-                    } else {
-                        sessionIcon("play", regular: "play.fill")
-                    }
-                }.foregroundStyle(.green)
+            if let panel {
+                let vertical = model.verticalPanel
+                let split = vertical ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
+                split {
+                    smartButton
+                        .labelStyle(PanelLabelStyle(shortTitle: L10n.text("Launch")))
+                        .buttonStyle(.plain)
+                        .modifier(PanelControlSurface(active: model.canRunOrRerun))
+                    Rectangle().fill(Color.accentColor.opacity(0.32))
+                        .frame(width: vertical ? 18 : 1, height: vertical ? 1 : 18)
+                        .accessibilityHidden(true)
+                    manualMenu
+                        .frame(
+                            width: vertical ? panel.icon : panel.icon - 1,
+                            height: vertical ? PanelMetrics.controlHeight - 1 : PanelMetrics.controlHeight
+                        )
+                        // Center in the entire segment, independent of the native menu's label insets.
+                        .overlay {
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 10, weight: .semibold))
+                                .opacity(model.launchBusy ? 0.35 : 1)
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                        }
+                        .modifier(PanelControlSurface(active: !model.launchBusy))
+                }
+                .background(Color.accentColor.opacity(0.14), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            } else {
+                HStack(spacing: 2) {
+                    smartButton
+                    manualMenu.fixedSize()
+                }
             }
-            .disabled(!model.canRunOrRerun)
-            .help(
-                model.selectedSession?.hasWork == true
-                    ? L10n.text("Rerun — stop, rebuild and launch the selected session")
-                    : L10n.text("Run — start a new {0} session on the selected device", "\(model.launchMode.title)"))
-            Button {
-                model.restart(full: false)
-            } label: {
-                Label {
-                    Text("Hot Reload")
-                } icon: {
-                    sessionIcon("bolt", regular: "bolt.fill")
-                }.foregroundStyle(.orange)
-            }
-            .disabled(!(model.selectedSession?.canRestart ?? false))
-            .help(L10n.text("Hot Reload — preserve Dart state"))
-            Button {
-                model.restart(full: true)
-            } label: {
-                Label {
-                    Text("Hot Restart")
-                } icon: {
-                    sessionIcon("arrow.clockwise", regular: "arrow.clockwise")
-                }.foregroundStyle(.green)
-            }
-            .disabled(!(model.selectedSession?.canRestart ?? false))
-            .help(L10n.text("Hot Restart — reset Dart state. After native code changes, use Rerun."))
             Button {
                 model.selectedSession?.stop()
             } label: {
                 Label {
-                    Text("Stop")
+                    Text(L10n.text("Stop"))
                 } icon: {
-                    sessionIcon("stop", regular: "stop.fill")
-                }.foregroundStyle(.red)
+                    sessionIcon("stop.fill", regular: "stop.fill")
+                }.foregroundStyle(model.selectedSession?.canStop == true ? Color.red : Color.primary)
             }
             .disabled(!(model.selectedSession?.canStop ?? false))
+            .accessibilityLabel(L10n.text("Stop"))
             .help(L10n.text("Stop — stop only the selected session"))
         }
     }
@@ -117,40 +169,22 @@ struct PanelDragHandle: NSViewRepresentable {
 
 struct PanelView: View {
     @ObservedObject var model: AppModel
-    @Environment(\.colorScheme) private var colorScheme
     @State private var showingError = false
     private var hasError: Bool { model.message != nil || model.selectedSession?.error != nil }
-    private var busy: Bool {
-        model.launchBusy
-    }
-    private var hubBackground: Color {
-        colorScheme == .dark
-            ? Color(red: 32 / 255, green: 38 / 255, blue: 36 / 255) : Color(nsColor: .windowBackgroundColor)
-    }
-    private var panelLayout: AnyLayout {
-        model.verticalPanel
-            ? AnyLayout(VStackLayout(spacing: PanelMetrics.groupSpacing))
-            : AnyLayout(HStackLayout(spacing: narrowPanel ? 4 : PanelMetrics.groupSpacing))
-    }
-    private var narrowPanel: Bool { !model.verticalPanel && model.panelWidth < 400 }
-    private var controlWidth: CGFloat {
-        // Nine controls, six group gaps, two drag separators and outer insets.
-        narrowPanel ? min(PanelMetrics.controlSize, max(24, (model.panelWidth - 68) / 9)) : PanelMetrics.controlSize
-    }
     private var blockSeparator: some View {
         Group {
             if model.verticalPanel {
                 VStack(spacing: 0) {
                     PanelDragHandle(model: model).frame(height: 11)
-                    Rectangle().fill(Color.primary.opacity(0.22)).frame(width: 18, height: 1).accessibilityHidden(true)
+                    Rectangle().fill(Color.primary.opacity(0.14)).frame(width: 18, height: 1).accessibilityHidden(true)
                     PanelDragHandle(model: model).frame(height: 12)
                 }.frame(width: PanelMetrics.controlSize, height: 24)
             } else {
                 HStack(spacing: 0) {
-                    PanelDragHandle(model: model).frame(minWidth: 6, maxWidth: .infinity)
-                    Rectangle().fill(Color.primary.opacity(0.22)).frame(width: 1, height: 18)
+                    PanelDragHandle(model: model).frame(minWidth: PanelMetrics.dragWidth, maxWidth: .infinity)
+                    Rectangle().fill(Color.primary.opacity(0.14)).frame(width: 1, height: 18)
                         .accessibilityHidden(true)
-                    PanelDragHandle(model: model).frame(minWidth: 6, maxWidth: .infinity)
+                    PanelDragHandle(model: model).frame(minWidth: PanelMetrics.dragWidth, maxWidth: .infinity)
                 }
                 .frame(maxWidth: .infinity)
                 .frame(height: PanelMetrics.rowHeight)
@@ -159,141 +193,142 @@ struct PanelView: View {
         .help(L10n.text("Drag the panel using the space between buttons"))
     }
     var body: some View {
-        VStack(spacing: 0) {
-            let layout = model.verticalPanel ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
-            layout {
-                panelLayout {
-                    ProjectMenu(model: model, compact: true)
-                    DeviceMenu(model: model, compact: true)
-                }
-                blockSeparator
-                panelLayout {
-                    SessionButtons(model: model, compact: true)
-                }
-                blockSeparator
-                panelLayout {
-                    Button {
-                        model.showLogs()
-                    } label: {
-                        PanelIcon(symbol: "doc.text").foregroundStyle(PanelMetrics.logsColor)
+        let metrics = PanelMetrics(width: model.panelWidth, vertical: model.verticalPanel)
+        let layout = model.verticalPanel ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
+        let panelLayout =
+            model.verticalPanel
+            ? AnyLayout(VStackLayout(spacing: metrics.spacing))
+            : AnyLayout(HStackLayout(spacing: metrics.spacing))
+        layout {
+            ProjectMenu(model: model)
+                .environment(\.panelControlWidth, metrics.project)
+            blockSeparator
+            panelLayout {
+                SessionButtons(model: model, panel: metrics)
+            }
+            blockSeparator
+            panelLayout {
+                Button {
+                    model.showLogs()
+                } label: {
+                    Label {
+                        Text(L10n.text("Logs"))
+                    } icon: {
+                        PanelIcon(symbol: "text.alignleft")
                     }
-                    .buttonStyle(PanelButtonStyle())
-                    .accessibilityLabel(L10n.text("Show logs for the selected project"))
-                    .help(L10n.text("Show logs for the selected project"))
-                    Button {
-                        model.openDevTools()
-                    } label: {
-                        PanelIcon(symbol: "wrench.and.screwdriver").foregroundStyle(.purple)
+                }
+                .labelStyle(PanelLabelStyle())
+                .buttonStyle(PanelButtonStyle(width: metrics.logs))
+                .accessibilityLabel(L10n.text("Show logs for the selected project"))
+                .help(L10n.text("Show logs for the selected project"))
+                Button {
+                    model.openDevTools()
+                } label: {
+                    Label {
+                        Text("DevTools")
+                    } icon: {
+                        PanelIcon(symbol: "wrench.and.screwdriver")
                     }
-                    .buttonStyle(PanelButtonStyle())
-                    .disabled(!model.canOpenDevTools)
-                    .accessibilityLabel(L10n.text("Open DevTools for the selected session"))
-                    .help(L10n.text("Open DevTools for the selected session"))
-                    Color.clear
-                        .frame(width: controlWidth, height: PanelMetrics.controlHeight)
-                        .overlay {
-                            Menu {
-                                if hasError {
-                                    Button {
-                                        showingError = true
-                                    } label: {
-                                        Label(L10n.text("Show Error…"), systemImage: "exclamationmark.triangle")
-                                    }
-                                    Divider()
-                                }
+                }
+                .labelStyle(PanelLabelStyle())
+                .buttonStyle(PanelButtonStyle(width: metrics.devTools))
+                .disabled(!model.canOpenDevTools)
+                .accessibilityLabel(L10n.text("Open DevTools for the selected session"))
+                .help(L10n.text("Open DevTools for the selected session"))
+                Color.clear
+                    .frame(width: metrics.icon, height: PanelMetrics.controlHeight)
+                    .overlay {
+                        Menu {
+                            if hasError {
                                 Button {
-                                    model.showSettings()
+                                    showingError = true
                                 } label: {
-                                    Label(L10n.text("Settings…"), systemImage: "gearshape")
-                                }
-                                Menu {
-                                    Toggle(L10n.text("Free Position"), isOn: $model.freePanel)
-                                    Button(L10n.text("Reset Position")) { model.resetPanel() }
-                                    if !model.tracker.trusted {
-                                        Button(L10n.text("Allow access in SimFlutDock settings")) {
-                                            model.showSettings()
-                                        }
-                                    } else if model.tracker.windows.isEmpty {
-                                        Text(L10n.text("No open Simulator windows"))
-                                    } else {
-                                        Menu(L10n.text("Attach to Simulator Window")) {
-                                            ForEach(model.tracker.windows) { window in
-                                                Button(
-                                                    "\(window.title) (\(Int(window.frame.minX)), \(Int(window.frame.minY)))"
-                                                ) { model.bindWindow(window.id) }
-                                            }
-                                        }
-                                    }
-                                    Divider()
-                                    Button(L10n.text("Refresh Attachment")) { model.tracker.refresh() }
-                                } label: {
-                                    Label(L10n.text("Panel Position"), systemImage: "rectangle.3.group")
+                                    Label(L10n.text("Show Error…"), systemImage: "exclamationmark.triangle")
                                 }
                                 Divider()
-                                Button {
-                                    model.quitApp()
-                                } label: {
-                                    Label(L10n.text("Quit SimFlutDock"), systemImage: "power")
-                                }
-                            } label: {
-                                Color.clear.frame(width: 18, height: 18)
                             }
-                            .menuStyle(.borderlessButton).menuIndicator(.hidden)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        }
-                        // Keep the icon outside the native menu's label and layout insets.
-                        .overlay(alignment: .center) {
-                            PanelIcon(symbol: "gearshape")
-                                .foregroundStyle(Color(red: 0.42, green: 0.70, blue: 0.95))
-                                .allowsHitTesting(false)
-                        }
-                        .modifier(PanelControlSurface(bordered: true))
-                        .accessibilityLabel(L10n.text("Panel settings and menu")).help(
-                            model.launchProgressMessage ?? model.selectedSession?.state.title
-                                ?? L10n.text("Panel settings and menu")
-                        )
-                        .popover(isPresented: $showingError, arrowEdge: .bottom) {
-                            VStack(alignment: .leading, spacing: 10) {
-                                Text(L10n.text("Could not complete the action")).font(.headline)
-                                if let error = model.selectedSession?.error {
-                                    Text(L10n.display(error)).font(.caption).textSelection(.enabled)
+                            Button {
+                                model.showSettings()
+                            } label: {
+                                Label(L10n.text("Settings…"), systemImage: "gearshape")
+                            }
+                            Menu {
+                                Toggle(L10n.text("Free Position"), isOn: $model.freePanel)
+                                Button(L10n.text("Reset Position")) { model.resetPanel() }
+                                if !model.tracker.trusted {
+                                    Button(L10n.text("Allow access in SimFlutDock settings")) {
+                                        model.showSettings()
+                                    }
+                                } else if model.tracker.windows.isEmpty {
+                                    Text(L10n.text("No open Simulator windows"))
+                                } else {
+                                    Menu(L10n.text("Attach to Simulator Window")) {
+                                        ForEach(model.tracker.windows) { window in
+                                            Button(
+                                                "\(window.title) (\(Int(window.frame.minX)), \(Int(window.frame.minY)))"
+                                            ) { model.bindWindow(window.id) }
+                                        }
+                                    }
                                 }
-                                if let message = model.message {
-                                    Text(L10n.display(message)).font(.caption).textSelection(.enabled)
+                                Divider()
+                                Button(L10n.text("Refresh Attachment")) { model.tracker.refresh() }
+                            } label: {
+                                Label(L10n.text("Panel Position"), systemImage: "rectangle.3.group")
+                            }
+                            Divider()
+                            Button {
+                                model.quitApp()
+                            } label: {
+                                Label(L10n.text("Quit SimFlutDock"), systemImage: "power")
+                            }
+                        } label: {
+                            Color.clear.frame(width: 18, height: 18)
+                        }
+                        .menuStyle(.borderlessButton).menuIndicator(.hidden)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                    // Keep the icon outside the native menu's label and layout insets.
+                    .overlay(alignment: .center) {
+                        PanelIcon(symbol: hasError ? "exclamationmark.triangle.fill" : "gearshape")
+                            .foregroundStyle(hasError ? Color.orange : Color.primary)
+                            .allowsHitTesting(false)
+                    }
+                    .modifier(PanelControlSurface())
+                    .accessibilityLabel(L10n.text("Panel settings and menu"))
+                    .accessibilityValue(hasError ? L10n.text("Could not complete the action") : "")
+                    .help(L10n.text("Panel settings and menu"))
+                    .popover(isPresented: $showingError, arrowEdge: .bottom) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text(L10n.text("Could not complete the action")).font(.headline)
+                            if let error = model.selectedSession?.error {
+                                Text(L10n.display(error)).font(.caption).textSelection(.enabled)
+                            }
+                            if let message = model.message {
+                                Text(L10n.display(message)).font(.caption).textSelection(.enabled)
+                            }
+                            HStack {
+                                Button(L10n.text("Open Logs…")) {
+                                    showingError = false
+                                    model.showLogs()
                                 }
-                                Button(L10n.text("Open Logs…")) { model.showLogs() }
+                                Spacer()
                                 Button(L10n.text("Close")) {
                                     showingError = false
                                     model.message = nil
-                                }
-                            }.padding(16).frame(width: 300, alignment: .leading)
-                        }
-                }
-            }
-            .environment(\.panelControlWidth, controlWidth)
-            .padding(model.verticalPanel ? .vertical : .horizontal, PanelMetrics.inset)
-            .frame(width: model.panelWidth, height: model.verticalPanel ? 416 : PanelMetrics.rowHeight)
-            if busy && !model.verticalPanel {
-                HStack(spacing: 10) {
-                    Text(
-                        L10n.display(
-                            model.launchProgressMessage ?? model.selectedSession?.state.title
-                                ?? L10n.text("Working…"))
-                    )
-                    .font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .help(L10n.display(model.launchProgressMessage ?? ""))
-                    ProgressView().progressViewStyle(.linear).frame(width: 90)
-                        .accessibilityLabel(L10n.text("Operation in progress; exact percentage unavailable"))
-                }.padding(.horizontal, 12).padding(.bottom, 5).frame(height: 22)
+                                }.keyboardShortcut(.cancelAction)
+                            }
+                        }.padding(16).frame(width: 300, alignment: .leading)
+                    }
             }
         }
+        .environment(\.panelControlWidth, metrics.icon)
+        .padding(model.verticalPanel ? .vertical : .horizontal, PanelMetrics.inset)
         .frame(width: model.panelWidth, height: model.panelHeight)
         .environment(\.locale, L10n.locale)
-        .background(hubBackground, in: RoundedRectangle(cornerRadius: 12))
+        .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5))
         .onChange(of: model.message) { _, message in if message != nil { showingError = true } }
         .onChange(of: model.checkingLaunchDevice) { _, checking in if checking { showingError = false } }
-        .onChange(of: model.selectedSession?.error) { _, error in if error != nil { showingError = true } }
+        .onChange(of: model.selectedSession?.error) { _, error in showingError = error != nil || model.message != nil }
     }
 }

@@ -316,7 +316,7 @@ struct SimulatorWindow: Identifiable {
         }
     }
     func matching(_ device: SimulatorDevice?, knownDevices: [SimulatorDevice]) -> [SimulatorWindow] {
-        guard let device else { return windows }
+        guard let device else { return [] }
         return windows.filter {
             SimulatorWindowIdentity.matches(title: $0.title, device: device, knownDevices: knownDevices)
         }
@@ -332,6 +332,7 @@ struct SimulatorWindow: Identifiable {
             AXUIElementSetAttributeValue(host.application, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
         }
         AXUIElementSetAttributeValue(window.element, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+        AXUIElementSetAttributeValue(window.element, kAXMainAttribute as CFString, kCFBooleanTrue)
         raise(window)
     }
     @discardableResult func move(_ window: SimulatorWindow, to origin: CGPoint) -> Bool {

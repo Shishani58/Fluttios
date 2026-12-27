@@ -29,6 +29,20 @@ func check(_ condition: @autoclosure () -> Bool, _ message: String) {
     precondition(condition(), message)
     checks += 1
 }
+
+let vertical = PanelMetrics(width: 50, vertical: true)
+check(vertical.project == vertical.icon && vertical.run == vertical.icon, "Side panels must stay compact")
+let compact = PanelMetrics(width: 344, vertical: false)
+let wide = PanelMetrics(width: 576, vertical: false)
+check(wide.run > compact.run && wide.project > compact.project, "Extra space must reach the launch and project buttons")
+check(wide.logs > compact.logs && wide.devTools > compact.devTools, "Wide panels must expand tool buttons")
+for width in 220...1200 {
+    let metrics = PanelMetrics(width: CGFloat(width), vertical: false)
+    let controls = metrics.project + metrics.run + metrics.stop + metrics.logs + metrics.devTools + 2 * metrics.icon
+    let gaps = 3 * metrics.spacing + 2 * PanelMetrics.inset + 2 * (2 * PanelMetrics.dragWidth + 1)
+    check(controls + gaps <= CGFloat(width), "Controls must leave room for both drag handles at width \(width)")
+}
+
 settings.orderFront(nil)
 check(ControlPanel.settingsOwnFocus(settings, keyWindow: settings), "Focused settings must hide the panel")
 check(!ControlPanel.settingsOwnFocus(settings, keyWindow: panel), "Panel focus must not hide the panel")

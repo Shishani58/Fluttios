@@ -37,6 +37,7 @@ final class LaunchModeTests: XCTestCase {
             #"[{"id":"EMULATOR","name":"Pixel emulator","targetPlatform":"android-arm64","emulator":true},{"id":"ANDROID","name":"Pixel","targetPlatform":"android-arm64","emulator":false},{"id":"IPHONE","name":"iPhone","targetPlatform":"ios","emulator":false},{"id":"SIM","name":"iPhone simulator","targetPlatform":"ios","emulator":true}]"#
                 .utf8)
         let devices = try SimulatorDevice.flutterDevices(from: json)
+        XCTAssertEqual(devices.map(\.isPhysical), [false, true, true, false])
         for mode in LaunchMode.allCases {
             var launch = LaunchConfiguration()
             launch.setMode(mode)
@@ -98,6 +99,46 @@ final class LaunchModeTests: XCTestCase {
         XCTAssertNil(restored.deviceIsPhysical)
         XCTAssertEqual(restored.launch.mode, .debug)
         XCTAssertEqual(restored.deviceID, phone.id)
+    }
+    func testSimulatorBundleIdentifierRequiresOneLiteralAppConfiguration() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appendingPathComponent("ios/Runner.xcodeproj")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appendingPathComponent("project.pbxproj")
+        var project = Project(name: "Example", path: root.path)
+        XCTAssertNil(project.simulatorBundleIdentifier())
+        let source = """
+            // !$*UTF8*$!
+            { rootObject = ROOT; objects = {
+                ROOT = { isa = PBXProject; targets = (TEST, APP,); buildConfigurationList = PROJECT; };
+                PROJECT = { isa = XCConfigurationList; buildConfigurations = (BASE,); };
+                BASE = { isa = XCBuildConfiguration; name = Debug; buildSettings = { SDKROOT = iphoneos; }; };
+                TEST = { isa = PBXNativeTarget; name = T; productType = "com.apple.product-type.bundle.unit-test"; };
+                APP /* Runner */ = { isa = PBXNativeTarget; name = Runner; buildConfigurationList = LIST;
+                    productType = "com.apple.product-type.application"; };
+                LIST = { isa = XCConfigurationList; buildConfigurations = (RELEASE, DEBUG,); };
+                RELEASE = { isa = XCBuildConfiguration; name = Release; buildSettings = {
+                    PRODUCT_BUNDLE_IDENTIFIER = com.example.release; }; };
+                DEBUG = { isa = XCBuildConfiguration; name = Debug; buildSettings = {
+                    PRODUCT_BUNDLE_IDENTIFIER = "com.example.my-app"; }; };
+            }; }
+            """
+        try source.write(to: file, atomically: true, encoding: .utf8)
+        XCTAssertEqual(project.simulatorBundleIdentifier(), "com.example.my-app")
+        project.launch.scheme = "dev"
+        XCTAssertNil(project.simulatorBundleIdentifier())
+        project.launch.scheme = "Runner"
+        for (original, replacement) in [
+            ("com.example.my-app", "$(APP_ID)"),
+            ("com.example.my-app", #"com.example.my-app"; "PRODUCT_BUNDLE_IDENTIFIER[sdk=iphonesimulator*]" = "other"#),
+            ("bundle.unit-test", "application"), ("iphoneos", "macosx"), ("name = Release", "name = Debug"),
+            ("RELEASE, DEBUG,", "RELEASE,"),
+        ] {
+            try source.replacingOccurrences(of: original, with: replacement)
+                .write(to: file, atomically: true, encoding: .utf8)
+            XCTAssertNil(project.simulatorBundleIdentifier(), replacement)
+        }
     }
     func testSimctlAndPhysicalDeviceDiscovery() throws {
         let simctl = Data(#"{"udid":"SIM","name":"iPhone","state":"Booted","isAvailable":true}"#.utf8)

@@ -6,6 +6,18 @@ public struct AutomaticPanelBinding {
     private var knownIDs: Set<UUID> = []
     public init() {}
 
+    /// A window identifies a device, but cannot distinguish apps sharing that device.
+    public static func session(
+        for title: String, devices: [SimulatorDevice], active: [SessionKey]
+    ) -> SessionKey? {
+        let matches = devices.filter {
+            SimulatorWindowIdentity.matches(title: title, device: $0, knownDevices: devices)
+        }
+        guard matches.count == 1, let device = matches.first else { return nil }
+        let sessions = active.filter { $0.deviceID == device.id }
+        return sessions.count == 1 ? sessions.first : nil
+    }
+
     /// Returns true when a newly discovered window should reopen the panel.
     @discardableResult public mutating func update(windowIDs: [UUID], focusedID: UUID?) -> Bool {
         let current = Set(windowIDs)

@@ -7,6 +7,7 @@ import SwiftUI
     private var model: AppModel!
     private var coordinator: PanelCoordinator!
     private var statusItem: NSStatusItem!
+    private let projects = NSPopover()
     private var settingsWindow: NSWindow?
     private var logsWindow: NSWindow?
     private var activationToken: NSObjectProtocol?
@@ -16,7 +17,8 @@ import SwiftUI
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         model = AppModel()
-        let control = SessionControl(manager: model.manager, store: model.store, globalSDK: { [weak model] in model?.globalSDK })
+        let control = SessionControl(
+            manager: model.manager, store: model.store, globalSDK: { [weak model] in model?.globalSDK })
         let server = LocalControlServer { data in await control.handle(data) }
         do {
             try server.start()
@@ -45,7 +47,7 @@ import SwiftUI
         statusItem.button?.target = self
         statusItem.button?.action = #selector(statusItemClicked)
         statusItem.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
-        statusItem.button?.toolTip = L10n.text("SimFlutDock — show simulator or panel")
+        statusItem.button?.toolTip = L10n.text("Projects • Option-click for panel")
         model.languageDidChange = { [weak self] in self?.updateLocalizedTitles() }
         model.quitApp = { NSApp.terminate(nil) }
         activationToken = NotificationCenter.default.addObserver(
@@ -63,7 +65,7 @@ import SwiftUI
         }
     }
     private func updateLocalizedTitles() {
-        statusItem.button?.toolTip = L10n.text("SimFlutDock — show simulator or panel")
+        statusItem.button?.toolTip = L10n.text("Projects • Option-click for panel")
         settingsWindow?.title = L10n.text("SimFlutDock — Projects and Settings")
         logsWindow?.title = L10n.text("SimFlutDock — Logs")
     }
@@ -71,11 +73,28 @@ import SwiftUI
         if let event = NSApp.currentEvent,
             event.type == .rightMouseUp || (event.type == .leftMouseUp && event.modifierFlags.contains(.control))
         {
+            projects.close()
             showSettings()
             return
         }
         guard let button = statusItem.button else { return }
-        coordinator.show(from: button)
+        if NSApp.currentEvent?.modifierFlags.contains(.option) == true {
+            projects.close()
+            coordinator.show(from: button)
+            return
+        }
+        if projects.isShown {
+            projects.performClose(nil)
+            return
+        }
+        projects.behavior = .transient
+        let host = NSHostingController(
+            rootView: ProjectsView(model: model, dismiss: { [weak self] in self?.projects.close() }))
+        // AppKit places the arrow from the initial frame before SwiftUI's first layout.
+        host.view.setFrameSize(host.view.fittingSize)
+        projects.contentViewController = host
+        projects.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        projects.contentViewController?.view.window?.makeKey()
     }
     @objc private func showSettings() {
         if settingsWindow == nil {
@@ -88,6 +107,7 @@ import SwiftUI
         if let settingsWindow { coordinator.avoidCoveringSettings(settingsWindow) }
     }
     @objc private func showLogs() {
+        model.inspectedLogKey = nil
         if logsWindow == nil {
             logsWindow = window(
                 title: L10n.text("SimFlutDock — Logs"), size: CGSize(width: 860, height: 520),

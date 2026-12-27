@@ -124,39 +124,52 @@ final class DartConsoleStartupTests: XCTestCase {
         }
     }
 
-    @MainActor func testRepeatedStartupTimeoutIsBoundedAndLeavesOtherIsolatesUsable() async throws {
-        var console: DartConsole!
-        var attempts = 0
-        var disconnected = false
-        let warned = expectation(description: "Timeout logged without disconnect")
-        let healthyResumed = expectation(description: "Other isolate resumed")
-        let rpc = MachineClient(arrayWrapped: false) { data in
-            let request = try JSONSerialization.jsonObject(with: data) as! [String: Any]
-            let params = request["params"] as! [String: Any]
-            let method = request["method"] as! String
-            if params["isolateId"] as? String == "stalled" {
-                attempts += 1
-                throw SimFlutDockError.timeout(method)
+    @MainActor func testStalledIsolateIsRetriedUntilResumedWithoutBlockingOthers() async throws {
+        for fromSnapshot in [false, true] {
+            var console: DartConsole!
+            var timeouts = 0
+            var resumed: [String] = []
+            var disconnected = false
+            let stalledResumed = expectation(description: "Stalled isolate resumed, snapshot: \(fromSnapshot)")
+            let healthyResumed = expectation(description: "Other isolate resumed, snapshot: \(fromSnapshot)")
+            let rpc = MachineClient(arrayWrapped: false) { data in
+                let request = try JSONSerialization.jsonObject(with: data) as! [String: Any]
+                let params = request["params"] as! [String: Any]
+                let method = request["method"] as! String
+                let id = params["isolateId"] as? String ?? ""
+                // Longer than one bounded retry pair. A paused isolate sends no second PauseStart.
+                if id == "stalled", timeouts < 3 {
+                    timeouts += 1
+                    throw SimFlutDockError.timeout(method)
+                }
+                let result: [String: Any]
+                switch method {
+                case "getVM": result = ["isolates": [["id": "stalled"]]]
+                case "getIsolate": result = ["pauseEvent": ["kind": "PauseStart"]]
+                default: result = ["type": "Success"]
+                }
+                console.receive(["id": request["id"]!, "result": result])
+                if method == "resume" {
+                    resumed.append(id)
+                    (id == "stalled" ? stalledResumed : healthyResumed).fulfill()
+                }
             }
-            let result: [String: Any] =
-                method == "getIsolate"
-                ? ["pauseEvent": ["kind": "PauseStart"]] : ["type": "Success"]
-            console.receive(["id": request["id"]!, "result": result])
-            if method == "resume" { healthyResumed.fulfill() }
+            console = DartConsole(rpc: rpc)
+            defer { console.close() }
+            console.onDisconnect = { _ in disconnected = true }
+            var warnings = 0
+            console.onOutput = { _, isError in if isError { warnings += 1 } }
+            if fromSnapshot {
+                try await console.resumePausedIsolates()
+            } else {
+                console.receive(event("PauseStart", isolate: "stalled"))
+            }
+            console.receive(event("PauseStart", isolate: "healthy"))
+            await fulfillment(of: [stalledResumed, healthyResumed], timeout: 2)
+            XCTAssertFalse(disconnected)
+            XCTAssertEqual(resumed.sorted(), ["healthy", "stalled"])
+            XCTAssertEqual(warnings, 1)
         }
-        console = DartConsole(rpc: rpc)
-        defer { console.close() }
-        console.onDisconnect = { _ in
-            disconnected = true
-            warned.fulfill()
-        }
-        console.onOutput = { _, isError in if isError { warned.fulfill() } }
-        console.receive(event("PauseStart", isolate: "stalled"))
-        await fulfillment(of: [warned], timeout: 2)
-        console.receive(event("PauseStart", isolate: "healthy"))
-        await fulfillment(of: [healthyResumed], timeout: 2)
-        XCTAssertFalse(disconnected)
-        XCTAssertEqual(attempts, 2)
     }
 
     @MainActor func testSnapshotTimeoutAllowsLaterRecoveryOnSameConnection() async throws {

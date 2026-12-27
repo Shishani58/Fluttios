@@ -47,8 +47,8 @@ final class IntegrationTests: XCTestCase {
         defer { try? original.write(to: source, atomically: true, encoding: .utf8) }
         var sinks: Set<AnyCancellable> = []
         for (name, session) in [("a", sa), ("b", sb)] {
-            session.$logs.sink { logs in
-                try? logs.map { $0.text }.joined(separator: "\n").write(
+            session.objectWillChange.sink { [unowned session] in
+                try? session.logs.map { $0.text }.joined(separator: "\n").write(
                     to: root.appendingPathComponent(".build/integration/session-" + name + ".log"), atomically: true,
                     encoding: .utf8)
             }.store(in: &sinks)
@@ -63,6 +63,11 @@ final class IntegrationTests: XCTestCase {
             manager.run(project: b, device: device, globalSDK: nil)
             try await wait(sb) { sb.state == .running }
             XCTAssertTrue(sa.isAlive)
+            let external = SessionManager(simulators: simulator)
+            let backgroundApp = try await external.findRunningApp(for: a)
+            XCTAssertEqual(backgroundApp.device.id, device.id)
+            XCTAssertEqual(backgroundApp.bundleID, sa.bundleID)
+            XCTAssertTrue(external.sessions.isEmpty)
             store.select(a.id)
             await manager.foreground(SessionKey(projectID: a.id, deviceID: device.id))
             XCTAssertEqual(store.selectedID, a.id)

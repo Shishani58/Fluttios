@@ -161,10 +161,10 @@ public enum FlutterSDKResolver {
             + (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").map { String($0) + "/flutter" }
         for candidate in candidates {
             let expanded = NSString(string: candidate).expandingTildeInPath
-            let executable =
-                expanded.hasSuffix("/flutter") && FileManager.default.isExecutableFile(atPath: expanded)
-                ? expanded : expanded + "/bin/flutter"
-            if FileManager.default.isExecutableFile(atPath: executable) {
+            var directory: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: expanded, isDirectory: &directory) else { continue }
+            let executable = directory.boolValue ? expanded + "/bin/flutter" : expanded
+            if executable.hasSuffix("/flutter"), FileManager.default.isExecutableFile(atPath: executable) {
                 return URL(fileURLWithPath: executable).resolvingSymlinksInPath().path
             }
         }

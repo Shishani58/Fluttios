@@ -93,6 +93,34 @@ public enum L10n {
         }
     }()
     static let russian: [String: String] = [
+        "Smart Run applies the new mode on the next launch.":
+            "Умный запуск применит новый режим при следующем запуске.",
+        "Stop on {0}": "Остановить на {0}",
+        "Show {0} on {1}": "Показать {0} на {1}",
+        "Show {0} in Simulator": "Показать {0} в симуляторе",
+        "Could not read the simulator’s running apps.": "Не удалось получить список приложений в симуляторе.",
+        "{0} is not running in an iOS simulator.": "Приложение {0} не запущено в симуляторе iOS.",
+        "{0} is running in several simulators. Select one using the device button.":
+            "Приложение {0} запущено в нескольких симуляторах. Выберите один кнопкой устройства.",
+        "Select a device": "Выбрать устройство",
+        "Phones": "Телефоны",
+        "Search devices": "Поиск устройств",
+        "Refresh list": "Обновить список",
+        "Choose a physical device for this mode.": "Для этого режима выберите физическое устройство.",
+        "Run": "Запустить",
+        "Hot Reload": "Обновить (Hot Reload)",
+        "Hot Restart": "Перезапустить (Hot Restart)",
+        "Rerun": "Пересобрать и запустить (Rerun)",
+        "Project Settings": "Настройки проекта",
+        "Smart Run": "Умный запуск",
+        "Stop": "Стоп",
+        "Reload all": "Обновить все",
+        "Active sessions": "Активные сессии",
+        "Active sessions: {0}": "Активных сессий: {0}",
+        "Run on {0}": "Запустить на {0}",
+        "Smart Run — update the app, restarting or rebuilding if needed":
+            "Умный запуск — обновить приложение, при необходимости перезапустить или пересобрать",
+        "Launch actions": "Варианты запуска",
         "Error report": "Отчёт об ошибке",
         "Could not open DevTools in the browser.": "Не удалось открыть DevTools в браузере.",
         "Copy error report": "Скопировать отчёт об ошибке",
@@ -100,8 +128,9 @@ public enum L10n {
         "Copy all logs": "Копировать все логи",
         "Autoscroll": "Автопрокрутка",
         "{0} of {1} entries": "{0} из {1} записей",
-        "Logs will appear here after you press Run in the panel.":
-            "Логи появятся здесь после нажатия Run на панели.",
+        "Log session": "Сессия для просмотра логов",
+        "Select a device with logs or use Smart Run to start a session.":
+            "Выберите устройство с логами или начните сессию с помощью умного запуска.",
         "Try another search or turn off the error filter.":
             "Измените запрос или отключите фильтр ошибок.",
         "Reset filters": "Сбросить фильтры",
@@ -213,6 +242,7 @@ public enum L10n {
         "Xcode did not return project settings.": "Xcode не вернул настройки проекта.",
         "Could not determine a unique bundle identifier. Check the scheme and Xcode configuration in project settings.":
             "Не удалось однозначно определить bundle identifier. Проверьте схему и конфигурацию Xcode в настройках проекта.",
+        "Multiple projects have the same identifier": "У нескольких проектов одинаковый идентификатор",
         "Could not read the project list: {0}. File preserved: {1}":
             "Не удалось прочитать список проектов: {0}. Файл сохранён: {1}",
         "Select a Flutter project containing pubspec.yaml.": "Выберите Flutter-проект с pubspec.yaml.",
@@ -248,8 +278,8 @@ public enum L10n {
         "Reading Xcode settings": "Чтение настроек Xcode",
         "Preparing project": "Подготовка проекта",
         "another project": "другой проект",
-        "{0} is already using {1} on {2}. Select another device in the panel.":
-            "{0} уже использует {1} на {2}. Выберите другое устройство на панели.",
+        "{0} is already using {1} on {2}. Select another device on the project tile.":
+            "{0} уже использует {1} на {2}. Выберите другое устройство на карточке проекта.",
         "Preparing device launch": "Подготовка запуска на устройстве",
         "Could not bring the app to the foreground: {0}": "Не удалось вывести приложение на передний план: {0}",
         "Helper enabled": "Помощник включён",
@@ -280,6 +310,7 @@ public enum L10n {
         "Data folder opened in Finder.": "Папка данных открыта в Finder.",
         "Press Stop for the app on this simulator before resetting permissions.":
             "Нажмите Stop для приложения на этом симуляторе перед сбросом разрешений.",
+        "Close the app on {0} before resetting permissions.": "Перед сбросом разрешений закройте приложение на {0}.",
         "Permissions reset. The app will request access again when needed.":
             "Разрешения сброшены. Приложение снова запросит доступ при следующем обращении.",
         "Link opened on {0}.": "Ссылка открыта на {0}.",
@@ -330,8 +361,8 @@ public enum L10n {
         "Action in progress…": "Выполняется действие…",
         "Select device and launch mode": "Выбрать устройство и режим запуска",
         "Device and launch mode": "Устройство и режим запуска",
-        "The saved device is unavailable. Reconnect it or select another device in the panel.":
-            "Сохранённое устройство недоступно. Подключите его заново или выберите другое устройство на панели.",
+        "The saved device is unavailable. Reconnect it or select another device on the project tile.":
+            "Сохранённое устройство недоступно. Подключите его заново или выберите другое устройство на карточке проекта.",
         "Select a connected device or a running emulator in the device menu.":
             "Выберите подключённое устройство или запущенный эмулятор в меню устройств.",
         "Device and Launch": "Устройство и запуск",
@@ -363,7 +394,8 @@ public enum L10n {
         "Open a Flutter project first.": "Сначала откройте Flutter-проект.",
         "The panel works independently for this device.": "Для этого устройства панель работает отдельно.",
         "Automatic": "Автоматически",
-        "Select a running simulator when pressing Run": "Выбрать запущенный симулятор при Run",
+        "Prefer a running iOS simulator, otherwise start an available one":
+            "Выбрать работающий симулятор iOS или запустить доступный",
         "Refreshing…": "Обновление…",
         "Refresh": "Обновить",
         "Device discovery error": "Ошибка поиска",
@@ -441,13 +473,25 @@ public enum L10n {
         "About": "О приложении",
         "Version {0}": "Версия {0}",
         "Version {0} · Build {1}": "Версия {0} · Сборка {1}",
-        "Language, updates, and application launch": "Язык, обновления и запуск приложения",
+        "Language, startup, project tiles, and updates": "Язык, запуск приложения, плитки проектов и обновления",
+        "Project Tiles": "Плитки проектов",
+        "Search": "Поиск",
+        "Tile Size": "Размер плиток",
+        "Compact": "Компактный",
+        "Medium": "Средний",
+        "Large": "Крупный",
+        "Layout": "Расположение",
+        "Single Row": "В один ряд",
+        "Two Columns": "В две колонки",
+        "Show Buttons": "Показывать кнопки",
+        "Always": "Всегда",
+        "On Hover": "При наведении",
         "Saved projects and launch options": "Сохранённые проекты и параметры запуска",
         "Simulator, links, and development environment": "Симулятор, ссылки и окружение разработки",
         "Panel placement and behavior": "Расположение и поведение панели управления",
         "Add Project": "Добавить проект",
         "The panel can be moved independently of Simulator.": "Панель можно перемещать независимо от симулятора.",
-        "Hide or show the panel on click": "Скрывать и показывать панель по нажатию",
+        "Toggle the panel with Option-click": "Показывать и скрывать панель по Option-клику",
         "Allow access to attach the panel to a Simulator window.":
             "Разрешите доступ для привязки панели к окну симулятора.",
         "Actions for {0}": "Действия для {0}",
@@ -455,8 +499,8 @@ public enum L10n {
         "Panel Placement": "Расположение панели",
         "Menu Bar Icon": "Иконка в строке меню",
         "Click to hide or show the unbound panel": "Скрывать и показывать непривязанную панель по нажатию",
-        "When the panel is not attached to a Simulator window, one click hides it completely and the next shows it again.":
-            "Если панель не привязана к окну симулятора, одно нажатие полностью скрывает её, а следующее снова показывает.",
+        "Click to open projects. Option-click to show the panel or hide it when detached.":
+            "Клик открывает проекты. Клик с Option показывает панель или скрывает её, если она не привязана к симулятору.",
         "Simulator Side": "Сторона Simulator",
         "Side of the Simulator window": "Сторона окна Simulator",
         "For this device, the panel works independently of Simulator.":
@@ -509,8 +553,8 @@ public enum L10n {
         "Project Flutter SDK": "Flutter SDK проекта",
         "Automatic / FVM": "Автоматически / FVM",
         "Changes are saved automatically.": "Изменения сохраняются автоматически.",
-        "Press Stop to change launch options. Switching projects preserves the session.":
-            "Параметры запуска можно изменить после Stop. Переключение проекта сохраняет сессию.",
+        "Stop all sessions for this project to edit its name or Flutter SDK.":
+            "Чтобы изменить имя проекта или Flutter SDK, остановите все сессии этого проекта.",
         "Folders": "Папки",
         "App Data": "Данные приложения",
         "Folder unavailable. Choose a new location or remove the entry.":
@@ -524,7 +568,7 @@ public enum L10n {
         "Clear": "Очистить",
         "Up to 2000 entries per session • quitting the app requires a new Run":
             "До 2000 записей на сессию • полное завершение приложения требует нового Run",
-        "SimFlutDock — show simulator or panel": "SimFlutDock — показать симулятор или панель",
+        "Projects • Option-click for panel": "Проекты • Клик с Option открывает панель",
         "SimFlutDock — Projects and Settings": "SimFlutDock — проекты и настройки",
         "SimFlutDock — Logs": "SimFlutDock — логи",
         "Stop Flutter sessions and quit?": "Остановить Flutter-сессии и выйти?",

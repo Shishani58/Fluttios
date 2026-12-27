@@ -54,6 +54,12 @@ public enum SimulatorHost {
         if FileManager.default.fileExists(atPath: hub.path) { return hub }
         throw SimFlutDockError.message(L10n.text("Simulator / Device Hub not found in the selected Xcode."))
     }
+    static func deviceURL(_ deviceID: String) throws -> URL {
+        guard let id = UUID(uuidString: deviceID),
+            let url = URL(string: "devices://device/open?id=\(id.uuidString)")
+        else { throw SimFlutDockError.message(L10n.text("Select a running iOS Simulator in project settings.")) }
+        return url
+    }
 }
 
 public enum SimulatorToolCommand {
@@ -102,18 +108,7 @@ public enum SimulatorToolCommand {
         var flutterDevices: [SimulatorDevice]?
         var failures: [String] = []
         do {
-            let result = try await ToolRunner.run(
-                "/usr/bin/xcrun", ["simctl", "list", "devices", "available", "--json"], timeout: 20
-            ).checked()
-            struct List: Decodable { let devices: [String: [SimulatorDevice]] }
-            let list = try JSONDecoder().decode(List.self, from: result.stdout)
-            simulatorDevices = list.devices.flatMap { runtime, values in
-                values.filter { $0.isAvailable && runtime.contains("iOS") }.map { device in
-                    var device = device
-                    device.runtime = runtime.components(separatedBy: ".").last?.replacingOccurrences(of: "-", with: " ")
-                    return device
-                }
-            }.sorted { $0.name < $1.name }
+            simulatorDevices = try await listSimulators()
         } catch { failures.append(L10n.text("Simulators: ") + error.localizedDescription) }
         do {
             let sdkProject =
@@ -150,40 +145,124 @@ public enum SimulatorToolCommand {
             let result = try await ToolRunner.run("/usr/bin/xcrun", ["simctl", "boot", device.id], timeout: 30)
             if result.status != 0 && !result.text.contains("current state: Booted") { _ = try result.checked() }
         }
+        _ = try await ToolRunner.run("/usr/bin/xcrun", ["simctl", "bootstatus", device.id, "-b"], timeout: 180)
+            .checked()
+        try await showSimulator(device.id)
+    }
+    private func showSimulator(_ deviceID: String) async throws {
         guard let developer = FlutterSDKResolver.developerDirectory() else {
             throw SimFlutDockError.message(L10n.text("Install the full version of Xcode."))
         }
         let simulatorURL = try SimulatorHost.applicationURL(developer: developer)
         let config = NSWorkspace.OpenConfiguration()
-        if simulatorURL.lastPathComponent == "Simulator.app" { config.arguments = ["-CurrentDeviceUDID", device.id] }
-        try await NSWorkspace.shared.openApplication(at: simulatorURL, configuration: config)
-        _ = try await ToolRunner.run("/usr/bin/xcrun", ["simctl", "bootstatus", device.id, "-b"], timeout: 180)
-            .checked()
+        if simulatorURL.lastPathComponent == "Simulator.app" {
+            config.arguments = ["-CurrentDeviceUDID", deviceID]
+            try await NSWorkspace.shared.openApplication(at: simulatorURL, configuration: config)
+        } else {
+            // Xcode 27 hosts individual simulator windows in Device Hub. Opening the
+            // application itself brings up the device manager instead.
+            _ = try await NSWorkspace.shared.open(
+                [SimulatorHost.deviceURL(deviceID)], withApplicationAt: simulatorURL, configuration: config)
+        }
     }
     public func foreground(deviceID: String, bundleID: String) async throws {
+        // A booted simulator can be running without a visible display.
+        try await showSimulator(deviceID)
         // simctl launch (without --terminate-running-process) foregrounds the existing app.
         _ = try await ToolRunner.run("/usr/bin/xcrun", ["simctl", "launch", deviceID, bundleID], timeout: 20).checked()
-        SimulatorHost.runningApplications.first?.activate(options: [])
     }
-    public func currentSimulator(id: String) async throws -> SimulatorDevice {
+    private func listSimulators(bootedOnly: Bool = false) async throws -> [SimulatorDevice] {
         let result = try await ToolRunner.run(
-            "/usr/bin/xcrun", ["simctl", "list", "devices", "available", "--json"], timeout: 20
+            "/usr/bin/xcrun", ["simctl", "list", "devices", bootedOnly ? "booted" : "available", "--json"], timeout: 20
         ).checked()
         struct List: Decodable { let devices: [String: [SimulatorDevice]] }
         let list = try JSONDecoder().decode(List.self, from: result.stdout)
-        guard
-            let device = list.devices.filter({ $0.key.contains("iOS") }).values.flatMap({ $0 })
-                .first(where: { $0.id == id && $0.isAvailable })
-        else {
+        return list.devices.flatMap { runtime, values in
+            values.filter { $0.isAvailable && runtime.contains("iOS") }.map { device in
+                var device = device
+                device.runtime = runtime.components(separatedBy: ".").last?.replacingOccurrences(of: "-", with: " ")
+                return device
+            }
+        }.sorted { $0.name < $1.name }
+    }
+    public func currentSimulator(id: String) async throws -> SimulatorDevice {
+        guard let device = try await listSimulators().first(where: { $0.id == id }) else {
             throw SimFlutDockError.message(
                 L10n.text("The project's simulator is unavailable. Select an iOS Simulator in project settings."))
         }
         return device
     }
+    func runningSimulators(bundleID: String, preferredID: String?) async throws -> [SimulatorDevice] {
+        let devices = try await listSimulators(bootedOnly: true)
+        return try await runningSimulators(bundleID: bundleID, on: devices, preferredID: preferredID)
+    }
+    private func runningSimulators(bundleID: String, on devices: [SimulatorDevice], preferredID: String?) async throws
+        -> [SimulatorDevice]
+    {
+        try await Self.runningSimulators(bundleID: bundleID, on: devices, preferredID: preferredID) { id in
+            let result = try await ToolRunner.run(
+                "/usr/bin/xcrun", ["simctl", "spawn", id, "launchctl", "list"],
+                timeout: id == preferredID || devices.count == 1 ? 15 : 4
+            ).checked()
+            return String(decoding: result.stdout, as: UTF8.self)
+        }
+    }
+    nonisolated static func runningSimulators(
+        bundleID: String, on devices: [SimulatorDevice], preferredID: String? = nil,
+        processList: @escaping @Sendable (String) async throws -> String
+    ) async throws -> [SimulatorDevice] {
+        guard !bundleID.isEmpty, !bundleID.contains("[") else {
+            throw SimFlutDockError.message(L10n.text("Could not determine the app's bundle identifier."))
+        }
+        let booted = devices.filter { $0.isIOSSimulator && $0.isAvailable && $0.state == "Booted" }
+        let prefix = "UIKitApplication:\(bundleID)["
+        var matches = Set<String>()
+        var incomplete = false
+        // A slow or shutting-down simulator must not veto an exact live match on another one.
+        let limit = 4
+        for start in stride(from: 0, to: booted.count, by: limit) {
+            try Task.checkCancellation()
+            await withTaskGroup(of: (String, Bool?).self) { group in
+                for device in booted.dropFirst(start).prefix(limit) {
+                    group.addTask {
+                        guard let output = try? await processList(device.id) else { return (device.id, nil) }
+                        let lines = output.split(whereSeparator: \.isNewline)
+                        guard lines.first?.split(whereSeparator: \.isWhitespace) == ["PID", "Status", "Label"] else {
+                            return (device.id, nil)
+                        }
+                        let running = lines.dropFirst().contains { line in
+                            let fields = line.split(whereSeparator: \.isWhitespace)
+                            return fields.count == 3 && (Int32(fields[0]) ?? 0) > 0
+                                && fields[2].hasPrefix(prefix) && fields[2].hasSuffix("]")
+                        }
+                        return (device.id, running)
+                    }
+                }
+                for await (id, running) in group {
+                    guard let running else {
+                        incomplete = true
+                        continue
+                    }
+                    if running {
+                        matches.insert(id)
+                        if id == preferredID { group.cancelAll() }
+                    }
+                }
+            }
+            try Task.checkCancellation()
+            if let preferredID, matches.contains(preferredID) {
+                return booted.filter { $0.id == preferredID }
+            }
+        }
+        if incomplete && matches.isEmpty {
+            throw SimFlutDockError.message(L10n.text("Could not read the simulator’s running apps."))
+        }
+        return booted.filter { matches.contains($0.id) }
+    }
     public func openDeepLink(_ url: String, device: SimulatorDevice) async throws {
         let args = try SimulatorToolCommand.arguments(device: device, operation: "openurl", value: url)
         _ = try await ToolRunner.run("/usr/bin/xcrun", args, timeout: 20).checked()
-        SimulatorHost.runningApplications.first?.activate(options: [])
+        try await showSimulator(device.id)
     }
     public func dataContainer(bundleID: String, device: SimulatorDevice) async throws -> URL {
         let args = try SimulatorToolCommand.arguments(device: device, operation: "container", value: bundleID)
@@ -202,6 +281,11 @@ public enum SimulatorToolCommand {
         let args = try SimulatorToolCommand.arguments(device: device, operation: "permissions", value: bundleID)
         // Verify this application is installed before resetting its permissions.
         _ = try await dataContainer(bundleID: bundleID, device: device)
+        // Apps started outside SimFlutDock have no managed session to check.
+        let running = try await runningSimulators(bundleID: bundleID, on: [device], preferredID: device.id)
+        guard running.isEmpty else {
+            throw SimFlutDockError.message(L10n.text("Close the app on {0} before resetting permissions.", device.name))
+        }
         _ = try await ToolRunner.run("/usr/bin/xcrun", args, timeout: 20).checked()
     }
     public func bundleIdentifier(_ project: Project, device: SimulatorDevice? = nil) async throws -> String {

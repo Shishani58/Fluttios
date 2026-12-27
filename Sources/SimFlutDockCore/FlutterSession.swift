@@ -1,4 +1,5 @@
 import Combine
+import CryptoKit
 import Darwin
 import Foundation
 
@@ -6,7 +7,10 @@ import Foundation
     public let id = UUID()
     public let projectID: UUID
     @Published public private(set) var state: SessionState = .ready
-    @Published public private(set) var logs: [LogEntry] = []
+    // Not @Published: observers redraw the whole log, and redrawing per line stalls the
+    // main actor long enough for Dart VM replies queued behind the output to time out.
+    public private(set) var logs: [LogEntry] = []
+    private var logNotice: Task<Void, Never>?
     // Bound retained text as well as row count, including unusually long Unicode logs.
     static let logByteLimit = 2 * 1_024 * 1_024
     private var logBytes = 0
@@ -23,6 +27,7 @@ import Foundation
     public private(set) var bundleID: String?
     public private(set) var launchProject: Project?
     private var process: Process?
+    var launchExecutable: String? { process?.executableURL?.path }
     private var ownedProcessGroup: Int32?
     private var input: FileHandle?
     private var stdout: Pipe?, stderr: Pipe?
@@ -37,6 +42,7 @@ import Foundation
     private var client: MachineClient?
     private var operation: Task<Void, Never>?
     private var escalation: Task<Void, Never>?
+    private var buildInputs: Task<BuildInputs?, Never>?
     private var startTimeout: Task<Void, Never>?
     private var intentionalStop = false
     private var generation = UUID()
@@ -82,8 +88,18 @@ import Foundation
         }
         if removed > 0 { logs.removeFirst(removed) }
         logs.append(entry)
+        announceLogs()
+    }
+    private func announceLogs() {
+        guard logNotice == nil else { return }
+        logNotice = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            self?.logNotice = nil
+            self?.objectWillChange.send()
+        }
     }
     public func clearLogs() {
+        objectWillChange.send()
         logs.removeAll()
         logBytes = 0
     }
@@ -271,7 +287,8 @@ import Foundation
             case "app.start": appID = params["appId"] as? String
             case "app.devTools":
                 guard isAlive, ![.stopping, .disconnected].contains(state),
-                    let appID, params["appId"] as? String == appID else { return }
+                    let appID, params["appId"] as? String == appID
+                else { return }
                 devToolsURL = DevToolsLink.url(from: params["uri"] as? String)
             case "app.debugPort":
                 guard scopedConsole, dartConsole == nil, let uri = params["wsUri"] as? String,
@@ -351,43 +368,110 @@ import Foundation
     private func updateStartupState() {
         if flutterStarted && consoleReady && state == .building {
             startTimeout?.cancel()
+            if let project = launchProject, let device, project.launch.mode == .debug {
+                buildInputs = Task.detached { BuildInputs(project: project, device: device) }
+            }
             state = .running
             resetProgress()
             launchFailureReason = nil
         }
     }
     @discardableResult public func restart(full: Bool) -> Task<Void, Never>? {
+        restart(full: full, rerun: nil)
+    }
+
+    func smartRestart(rerun: @escaping () -> Void) {
+        _ = restart(full: false, rerun: rerun)
+    }
+
+    func reportUpdateFailure(_ failure: Error) {
+        error = failure.localizedDescription
+        append(failure.localizedDescription, error: true)
+    }
+
+    private func restart(full: Bool, rerun: (() -> Void)?) -> Task<Void, Never>? {
         guard canRestart, let appID, let client else { return nil }
         state = full ? .restarting : .reloading
         error = nil
         let generation = generation
-        let expectedState = state
         resetProgress(state.title)
         operation = Task { [weak self] in
-            do {
-                let response = try await client.request(
-                    "app.restart",
-                    params: [
-                        "appId": appID, "fullRestart": full, "pause": false, "reason": "manual", "debounce": false,
-                    ], timeout: 90)
-                if let result = response["result"] as? [String: Any], let code = result["code"] as? Int, code != 0 {
-                    throw SimFlutDockError.message(
-                        result["message"] as? String ?? L10n.text("Flutter could not update the app."))
-                }
-                guard let self, self.generation == generation, self.isAlive, self.state == expectedState else { return }
-                if full { try await self.dartConsole?.resumePausedIsolates() }
-                guard self.generation == generation, self.isAlive, self.state == expectedState else { return }
+            guard let self else { return }
+            var expectedState = full ? SessionState.restarting : .reloading
+            @MainActor func current() -> Bool {
+                self.generation == generation && self.isAlive && self.state == expectedState
+            }
+            @MainActor func rebuild(_ rerun: () -> Void) {
+                self.operation = nil
                 self.state = .running
                 self.resetProgress()
-                self.append(full ? L10n.text("Hot restart completed.") : L10n.text("Hot reload completed."))
+                rerun()
+            }
+            do {
+                guard current() else { return }
+                if let rerun, let baseline = self.buildInputs, let project = self.launchProject,
+                    let device = self.device
+                {
+                    async let snapshot = BuildInputs(project: project, device: device)
+                    let original = await baseline.value
+                    let inputs = await snapshot
+                    guard current() else { return }
+                    if let inputs, let original, inputs != original {
+                        rebuild(rerun)
+                        return
+                    }
+                }
+                while current() {
+                    let restarting = expectedState == .restarting
+                    let response = try await client.request(
+                        "app.restart",
+                        params: [
+                            "appId": appID, "fullRestart": restarting, "pause": false,
+                            "reason": "manual", "debounce": false,
+                        ], timeout: 90)
+                    guard current() else { return }
+                    guard let result = response["result"] as? [String: Any], let code = result["code"] as? Int else {
+                        throw SimFlutDockError.message(L10n.text("Flutter could not update the app."))
+                    }
+                    if code != 0 {
+                        let message = result["message"] as? String ?? L10n.text("Flutter could not update the app.")
+                        // Flutter also uses code 1 for compilation failures (DevFS synchronization failed).
+                        // Only escalate known VM failures, never arbitrary errors from the compiler or app logs.
+                        if let rerun {
+                            if !restarting && code == 1
+                                && (message.hasPrefix("Reload rejected:") || message == "hotReload not supported")
+                            {
+                                self.append(message)
+                                expectedState = .restarting
+                                self.state = expectedState
+                                self.resetProgress(expectedState.title)
+                                continue
+                            }
+                            switch (restarting, code, message) {
+                            case (true, 1, "hotRestart not supported"), (false, 1, "No Dart isolates found"),
+                                (false, 2, "Application isolate not found"):
+                                self.append(message)
+                                rebuild(rerun)
+                                return
+                            default: break
+                            }
+                        }
+                        throw SimFlutDockError.message(message)
+                    }
+                    if restarting { try await self.dartConsole?.resumePausedIsolates() }
+                    guard current() else { return }
+                    self.state = .running
+                    self.resetProgress()
+                    self.append(restarting ? L10n.text("Hot restart completed.") : L10n.text("Hot reload completed."))
+                    break
+                }
             } catch {
-                guard let self, self.generation == generation, self.isAlive, self.state == expectedState else { return }
+                guard current() else { return }
                 if case SimFlutDockError.timeout = error { self.state = .disconnected } else { self.state = .running }
-                self.error = error.localizedDescription
-                self.append(error.localizedDescription, error: true)
+                self.reportUpdateFailure(error)
                 self.resetProgress()
             }
-            if self?.generation == generation { self?.operation = nil }
+            if self.generation == generation { self.operation = nil }
         }
         return operation
     }
@@ -409,12 +493,15 @@ import Foundation
             return
         }
         scheduleEscalation()
+        let generation = generation
         operation = Task { [weak self] in
             if waitForCommand { await previousOperation?.value }
-            guard let self, self.isAlive else { return }
+            guard let self, self.generation == generation, self.isAlive, self.state == .stopping else { return }
             if let appID = self.appID, let client = self.client {
                 do { _ = try await client.request("app.stop", params: ["appId": appID], timeout: 8) } catch {
-                    if self.isAlive && self.appID != nil { self.append(error.localizedDescription, error: true) }
+                    if self.generation == generation, self.isAlive, self.appID != nil {
+                        self.append(error.localizedDescription, error: true)
+                    }
                 }
             } else if self.process?.isRunning == true {
                 self.signalOwnedProcess(SIGTERM)
@@ -469,6 +556,8 @@ import Foundation
         escalation?.cancel()
         escalation = nil
         startTimeout?.cancel()
+        buildInputs?.cancel()
+        buildInputs = nil
         isAlive = false
         preparing = false
         appID = nil
@@ -484,5 +573,81 @@ import Foundation
             append(error!, error: true)
         }
         append(L10n.text("Process exited: {0}.", "\(status)"))
+    }
+}
+
+// Snapshot only the active platform and dependency inputs after Flutter has generated its files.
+// Incomplete reads (e.g. during pub get) must never look like deleted dependencies.
+struct BuildInputs: Equatable {
+    private var files: [URL: SHA256.Digest] = [:]
+    private var largeFiles: [URL: Date] = [:]
+    private var manifests: [String: Data] = [:]
+    private var plugins: [String: Data] = [:]
+
+    init?(project: Project, device: SimulatorDevice) {
+        let root = URL(fileURLWithPath: project.path, isDirectory: true)
+        for name in ["pubspec.yaml", "pubspec.lock", "pubspec_overrides.yaml", ".fvmrc"] {
+            let url = root.appendingPathComponent(name)
+            guard FileManager.default.fileExists(atPath: url.path) else { continue }
+            guard let data = try? Data(contentsOf: url) else { return nil }
+            manifests[name] = data
+        }
+        let platform: String
+        switch device.targetPlatform {
+        case "darwin", "macos": platform = "macos"
+        case let target where target.hasPrefix("android"): platform = "android"
+        case "ios", "linux", "windows": platform = device.targetPlatform
+        default: return
+        }
+        // flutter pub get rewrites date_created even when the plugin set hasn't changed.
+        let pluginFile = root.appendingPathComponent(".flutter-plugins-dependencies")
+        if FileManager.default.fileExists(atPath: pluginFile.path) {
+            guard let data = try? Data(contentsOf: pluginFile),
+                let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                let platforms = json["plugins"] as? [String: [[String: Any]]]
+            else { return nil }
+            for plugin in platforms[platform] ?? [] {
+                guard let name = plugin["name"] as? String, plugin["path"] is String,
+                    let data = try? JSONSerialization.data(withJSONObject: plugin, options: .sortedKeys)
+                else { return nil }
+                plugins[name] = data
+            }
+        }
+        let directory = root.appendingPathComponent(platform)
+        guard FileManager.default.fileExists(atPath: directory.path) else { return }
+        let keys: Set<URLResourceKey> = [.isDirectoryKey, .isRegularFileKey, .contentModificationDateKey, .fileSizeKey]
+        var complete = true
+        guard
+            let entries = FileManager.default.enumerator(
+                at: directory, includingPropertiesForKeys: Array(keys), options: .skipsHiddenFiles,
+                errorHandler: { _, _ in
+                    complete = false
+                    return false
+                })
+        else { return nil }
+        let ignored: Set<String> = ["Pods", "build", "DerivedData", "ephemeral", "xcuserdata", "node_modules"]
+        let generated: Set<String> = [
+            "Generated.xcconfig", "flutter_export_environment.sh", "local.properties", "GeneratedPluginRegistrant",
+            "generated_plugin_registrant", "generated_plugins.cmake",
+        ]
+        for case let file as URL in entries {
+            guard !Task.isCancelled, let values = try? file.resourceValues(forKeys: keys) else { return nil }
+            if values.isDirectory == true {
+                if ignored.contains(file.lastPathComponent) { entries.skipDescendants() }
+            } else if values.isRegularFile == true, !["md", "log"].contains(file.pathExtension.lowercased()),
+                !generated.contains(file.lastPathComponent),
+                !generated.contains(file.deletingPathExtension().lastPathComponent)
+            {
+                // Compare native sources by content without reading large assets on every reload.
+                guard let size = values.fileSize else { return nil }
+                if size > 1_048_576 {
+                    largeFiles[file] = values.contentModificationDate
+                } else {
+                    guard let data = try? Data(contentsOf: file) else { return nil }
+                    files[file] = SHA256.hash(data: data)
+                }
+            }
+        }
+        if !complete { return nil }
     }
 }

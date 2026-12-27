@@ -240,25 +240,35 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(manager.sessions.count, 2)
         try await wait { !manager.hasActiveSessions }
     }
+    private func rerunFixture() throws -> Project {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try "name: example\ndependencies:\n  flutter:\n    sdk: flutter\n".write(
+            to: root.appendingPathComponent("pubspec.yaml"), atomically: true, encoding: .utf8)
+        // The SDK exists at preflight, then fails --version during launch.
+        let executable = root.appendingPathComponent("flutter")
+        try "#!/bin/sh\nexit 1\n".write(to: executable, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+        var project = Project(name: "Rerun", path: root.path)
+        project.sdkPath = executable.path
+        return project
+    }
     @MainActor func testRerunWaitsForExitIgnoresDuplicateClicksAndPreservesOtherDevice() async throws {
         let script = try fixture()
         defer { try? FileManager.default.removeItem(at: script) }
         let manager = SessionManager(simulators: SimulatorService())
-        // The replacement intentionally fails validation after stopping the old process.
-        // This also checks that a failed rebuild releases the Rerun reservation.
-        let project = Project(name: "Rerun", path: "/nonexistent/SimFlutDock-rerun-test")
+        let project = try rerunFixture()
+        defer { try? FileManager.default.removeItem(atPath: project.path) }
         let first = SimulatorDevice(udid: "D1", name: "First", state: "Booted")
         let second = SimulatorDevice(udid: "D2", name: "Second", state: "Booted")
         let key = SessionKey(projectID: project.id, deviceID: first.id)
         let a = manager.session(for: project.id, deviceID: first.id)
         let b = manager.session(for: project.id, deviceID: second.id)
-        var original = project
-        original.path = "/tmp"
         try a.start(
-            executable: script.path, project: original, device: first, bundleID: "com.test.rerun",
+            executable: script.path, project: project, device: first, bundleID: "com.test.rerun",
             captureDartConsole: false)
         try b.start(
-            executable: script.path, project: original, device: second, bundleID: "com.test.rerun",
+            executable: script.path, project: project, device: second, bundleID: "com.test.rerun",
             captureDartConsole: false)
         defer { manager.stopAll() }
         try await wait { a.state == .running && b.state == .running }
@@ -270,7 +280,14 @@ final class SessionTests: XCTestCase {
                 XCTAssertFalse(a.isAlive, "Rebuild must wait for the previous process to exit")
             }
         }
-        manager.rerun(project: project, device: first, globalSDK: nil)
+        var missing = project
+        missing.path += "/missing"
+        XCTAssertFalse(manager.rerun(project: missing, device: first, globalSDK: nil))
+        XCTAssertEqual(a.state, .running)
+        XCTAssertTrue(a.isAlive)
+        XCTAssertNotNil(a.error)
+        XCTAssertFalse(manager.rerunningIDs.contains(key))
+        XCTAssertTrue(manager.rerun(project: project, device: first, globalSDK: nil))
         XCTAssertEqual(a.state, .stopping)
         XCTAssertTrue(manager.rerunningIDs.contains(key))
         manager.rerun(project: project, device: first, globalSDK: nil)
@@ -281,17 +298,65 @@ final class SessionTests: XCTestCase {
         XCTAssertTrue(a.canRun)
         XCTAssertFalse(a.canRerun)
         XCTAssertEqual(a.device?.id, "D1")
-        XCTAssertEqual(a.launchProject?.path, "/nonexistent/SimFlutDock-rerun-test")
+        XCTAssertEqual(a.launchProject?.path, project.path)
         XCTAssertTrue(b.isAlive)
         XCTAssertEqual(b.launchID, otherLaunch)
         XCTAssertFalse(b.logs.contains { $0.text.hasPrefix("app.stop") })
         await manager.waitForStop()
     }
+    @MainActor func testSmartRunValidatesGlobalSDKBeforeReplacingLiveSession() async throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: root) }
+        let script = try fixture()
+        defer { try? files.removeItem(at: script) }
+        let sdk = root.appendingPathComponent("flutter")
+        let other = root.appendingPathComponent("other")
+        for folder in [sdk, other] {
+            let bin = folder.appendingPathComponent("bin")
+            try files.createDirectory(at: bin, withIntermediateDirectories: true)
+            try files.copyItem(at: script, to: bin.appendingPathComponent("flutter"))
+        }
+        try "name: example\ndependencies:\n  flutter:\n    sdk: flutter\n".write(
+            to: root.appendingPathComponent("pubspec.yaml"), atomically: true, encoding: .utf8)
+        let project = Project(name: "Example", path: root.path)
+        let executable = sdk.appendingPathComponent("bin/flutter").resolvingSymlinksInPath().path
+        XCTAssertEqual(try FlutterSDKResolver.resolve(project: project, global: sdk.path), executable)
+        let manager = SessionManager(simulators: SimulatorService())
+        let device = SimulatorDevice(udid: "D", name: "Test", state: "Booted")
+        let session = manager.session(for: project.id, deviceID: device.id)
+        try session.start(
+            executable: executable, project: project, device: device, bundleID: "com.test.sdk",
+            captureDartConsole: false)
+        defer { manager.stopAll() }
+        try await wait { session.state == .running }
+        let launch = session.launchID
+
+        var incompatible = project
+        incompatible.launch.setMode(.release)
+        XCTAssertFalse(manager.rerun(project: incompatible, device: device, globalSDK: sdk.path))
+        XCTAssertFalse(
+            manager.rerun(project: project, device: device, globalSDK: root.appendingPathComponent("missing").path))
+        XCTAssertTrue(session.isAlive)
+        XCTAssertEqual(session.state, .running)
+        XCTAssertEqual(session.launchID, launch)
+        manager.smartRun(project: project, device: device, globalSDK: root.appendingPathComponent("missing").path)
+        XCTAssertEqual(session.state, .running)
+        XCTAssertTrue(session.isAlive)
+        XCTAssertNotNil(session.error)
+
+        manager.smartRun(project: project, device: device, globalSDK: other.path)
+        XCTAssertEqual(session.state, .stopping)
+        XCTAssertTrue(manager.rerunningIDs.contains(SessionKey(projectID: project.id, deviceID: device.id)))
+        await manager.waitForStop()
+        XCTAssertEqual(session.launchID, launch)
+    }
     @MainActor func testShutdownCancelsQueuedRerun() async throws {
         let script = try fixture()
         defer { try? FileManager.default.removeItem(at: script) }
         let manager = SessionManager(simulators: SimulatorService())
-        let project = Project(name: "Shutdown", path: "/tmp")
+        let project = try rerunFixture()
+        defer { try? FileManager.default.removeItem(atPath: project.path) }
         let device = SimulatorDevice(udid: "D", name: "Test", state: "Booted")
         let session = manager.session(for: project.id, deviceID: device.id)
         try session.start(
@@ -300,13 +365,46 @@ final class SessionTests: XCTestCase {
         defer { manager.stopAll() }
         try await wait { session.state == .running }
         let oldLaunch = session.launchID
-        manager.rerun(project: project, device: device, globalSDK: nil)
+        XCTAssertTrue(manager.rerun(project: project, device: device, globalSDK: nil))
         await manager.waitForStop()
         XCTAssertTrue(manager.rerunningIDs.isEmpty, "Shutdown must drain queued launches before it can be cancelled")
         manager.cancelShutdown()
         XCTAssertEqual(session.state, .ready)
         XCTAssertEqual(session.launchID, oldLaunch)
         XCTAssertFalse(manager.hasActiveSessions)
+    }
+    @MainActor func testProjectTileTargetsItsRunningSimulatorWithoutGuessing() async throws {
+        let script = try fixture()
+        defer { try? FileManager.default.removeItem(at: script) }
+        let manager = SessionManager(simulators: SimulatorService())
+        defer { manager.stopAll() }
+        var project = Project(name: "App", path: "/tmp")
+        let other = Project(name: "Other", path: "/tmp")
+        let first = SimulatorDevice(udid: "SIM-A", name: "Phone", state: "Booted")
+        let second = SimulatorDevice(udid: "SIM-B", name: "Phone", state: "Booted")
+        let phone = SimulatorDevice(udid: "REAL", name: "Phone", state: "Available", isPhysical: true)
+        func launch(_ app: Project, _ device: SimulatorDevice) async throws -> FlutterSession {
+            let session = manager.session(for: app.id, deviceID: device.id)
+            try session.start(
+                executable: script.path, project: app, device: device, bundleID: "com.test." + app.name,
+                captureDartConsole: false)
+            try await wait { session.state == .running }
+            return session
+        }
+        _ = try await launch(other, first)
+        _ = try await launch(project, phone)
+        XCTAssertNil(manager.runningSimulator(for: project))
+        let a = try await launch(project, first)
+        XCTAssertEqual(manager.runningSimulator(for: project), first)
+        let b = try await launch(project, second)
+        XCTAssertNil(manager.runningSimulator(for: project))
+        project.deviceID = second.id
+        XCTAssertEqual(manager.runningSimulator(for: project), second)
+        b.stop()
+        XCTAssertEqual(manager.runningSimulator(for: project), first)
+        a.stop()
+        XCTAssertNil(manager.runningSimulator(for: project))
+        await manager.waitForStop()
     }
     @MainActor func testSameProjectHasIndependentSessionsPerDevice() async throws {
         let script = try fixture()
@@ -345,7 +443,12 @@ final class SessionTests: XCTestCase {
         a.stop()
         try await wait { a.canRun }
         XCTAssertTrue(b.isAlive)
+        _ = manager.session(for: project.id, deviceID: "never-launched")
+        let sources = manager.deviceSessions(for: project.id)
+        XCTAssertEqual(Set(sources.map(\.id)), [a.id, b.id])
+        XCTAssertEqual(sources.filter(\.hasWork).map(\.id), [b.id])
         manager.removeInactiveSessions(for: project.id)
+        XCTAssertEqual(manager.deviceSessions(for: project.id).map(\.id), [b.id])
         XCTAssertNil(manager.sessions[firstKey])
         XCTAssertTrue(manager.sessions[secondKey] === b)
         XCTAssertTrue(manager.hasActiveSessions(for: project.id))

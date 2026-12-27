@@ -2,7 +2,7 @@ import AppKit
 import SimFlutDockCore
 import SwiftUI
 
-private enum SettingsDestination: String, CaseIterable, Identifiable {
+enum SettingsDestination: String, CaseIterable, Identifiable {
     case general, projects, tools, panel
     var id: Self { self }
     var title: String {
@@ -15,7 +15,7 @@ private enum SettingsDestination: String, CaseIterable, Identifiable {
     }
     var subtitle: String {
         switch self {
-        case .general: return L10n.text("Language, updates, and application launch")
+        case .general: return L10n.text("Language, startup, project tiles, and updates")
         case .projects: return L10n.text("Saved projects and launch options")
         case .tools: return L10n.text("Simulator, links, and development environment")
         case .panel: return L10n.text("Panel placement and behavior")
@@ -192,7 +192,10 @@ private struct BackgroundLaunchSettings: View {
 
 struct SettingsView: View {
     @ObservedObject var model: AppModel
-    @State private var destination: SettingsDestination = .general
+    @AppStorage(ProjectTileSize.preferenceKey) private var tileSize = ProjectTileSize.compact
+    @AppStorage("projectTilesGrid") private var projectTilesGrid = false
+    @AppStorage("projectTilesOnHover") private var projectTilesOnHover = false
+    private var destination: SettingsDestination { model.settingsDestination }
     @State private var confirmClearProjects = false
 
     var body: some View {
@@ -209,7 +212,7 @@ struct SettingsView: View {
                 VStack(spacing: 5) {
                     ForEach(SettingsDestination.allCases) { item in
                         Button {
-                            destination = item
+                            model.settingsDestination = item
                         } label: {
                             HStack(spacing: 12) {
                                 Image(systemName: item.symbol).font(.system(size: 17)).frame(width: 22)
@@ -307,7 +310,7 @@ struct SettingsView: View {
     }
 
     private var appVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.10"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.1.0"
     }
 
     private var projectSettings: some View {
@@ -334,7 +337,7 @@ struct SettingsView: View {
                         .disabled(!model.canClearSavedProjects)
                 }
                 if let project = model.store.selected {
-                    ProjectEditor(model: model, initial: project).id(project.id)
+                    ProjectEditor(model: model, project: project).id(project.id)
                 }
             }
         }
@@ -425,9 +428,9 @@ struct SettingsView: View {
             }
             SettingsSection(L10n.text("Menu Bar Icon")) {
                 SettingsToggle(
-                    title: L10n.text("Hide or show the panel on click"),
+                    title: L10n.text("Toggle the panel with Option-click"),
                     subtitle: L10n.text(
-                        "When the panel is not attached to a Simulator window, one click hides it completely and the next shows it again."
+                        "Click to open projects. Option-click to show the panel or hide it when detached."
                     ),
                     isOn: $model.toggleUnboundPanelFromTray)
             }
@@ -473,6 +476,46 @@ struct SettingsView: View {
                 Divider()
                 BackgroundLaunchSettings(background: model.background)
             }
+            SettingsSection(L10n.text("Project Tiles")) {
+                HStack(spacing: 0) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(L10n.text("Tile Size"))
+                        Picker(L10n.text("Tile Size"), selection: $tileSize) {
+                            ForEach(ProjectTileSize.allCases, id: \.self) { size in
+                                Text(size.title).tag(size)
+                            }
+                        }
+                        Divider()
+                        Text(L10n.text("Layout"))
+                        Picker(L10n.text("Layout"), selection: $projectTilesGrid) {
+                            Text(L10n.text("Single Row")).tag(false)
+                            Text(L10n.text("Two Columns")).tag(true)
+                        }
+                        Divider()
+                        Text(L10n.text("Show Buttons"))
+                        Picker(L10n.text("Show Buttons"), selection: $projectTilesOnHover) {
+                            Text(L10n.text("Always")).tag(false)
+                            Text(L10n.text("On Hover")).tag(true)
+                        }
+                    }
+                    .labelsHidden().pickerStyle(.segmented)
+                    .font(.system(size: 13, weight: .medium))
+                    .padding(.horizontal, 18).padding(.vertical, 12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    Divider()
+                    VStack(spacing: 4) {
+                        ProjectTile(
+                            model: model,
+                            project: model.store.selected ?? model.store.projects.first
+                                ?? Project(name: "Flutter", path: ""),
+                            size: tileSize, visible: false, dismiss: {}, action: {}
+                        )
+                        .disabled(true).accessibilityHidden(true)
+                        Text("\(tileSize.rawValue) × \(tileSize.rawValue) pt")
+                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    }.frame(width: 196, height: 224)
+                }
+            }
             SettingsSection(L10n.text("App Updates")) {
                 AppUpdateSettings(updater: model.updater)
             }
@@ -485,7 +528,7 @@ struct SettingsView: View {
                         Text(
                             L10n.text(
                                 "Version {0} · Build {1}", appVersion,
-                                Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "10")
+                                Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "12")
                         )
                         .font(.system(size: 11)).foregroundStyle(.secondary).textSelection(.enabled)
                     }
@@ -638,6 +681,14 @@ private struct SavedProjectSettingsRow: View {
     @State private var confirmRemoval = false
     private var busy: Bool { model.manager.hasActiveSessions(for: project.id) }
     private var selected: Bool { model.store.selectedID == project.id }
+    private var status: String {
+        let session = model.session(for: project)
+        let count = model.manager.deviceSessions(for: project.id).filter(\.hasWork).count
+        if count > 1 || (count == 1 && session?.hasWork != true) {
+            return L10n.text("Active sessions: {0}", String(count))
+        }
+        return session?.state.title ?? L10n.text("Ready")
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -656,7 +707,7 @@ private struct SavedProjectSettingsRow: View {
                                 .lineLimit(1).truncationMode(.middle)
                         }
                         Spacer(minLength: 8)
-                        Text(model.session(for: project)?.state.title ?? L10n.text("Ready"))
+                        Text(status)
                             .font(.caption).foregroundStyle(.secondary)
                         Image(systemName: selected ? "checkmark.circle.fill" : "circle").foregroundStyle(
                             selected ? Color.accentColor : Color.secondary.opacity(0.4)
@@ -670,12 +721,14 @@ private struct SavedProjectSettingsRow: View {
                     Button(L10n.text("Open project folder for {0}", project.name), systemImage: "folder") {
                         model.openProjectFolder(project)
                     }
-                    Button(L10n.text("Open app data for {0}", project.name), systemImage: "externaldrive") {
-                        model.openProjectDataFolder(project.id)
-                    }.disabled(model.simulatorToolBusy)
-                    Button(L10n.text("Reset app permissions for {0}", project.name), systemImage: "lock.rotation") {
-                        model.resetProjectPermissions(project.id)
-                    }.disabled(model.session(for: project)?.hasWork == true || model.simulatorToolBusy)
+                    if model.device(for: project)?.isIOSSimulator == true {
+                        Button(L10n.text("Open app data for {0}", project.name), systemImage: "externaldrive") {
+                            model.openProjectDataFolder(project.id)
+                        }.disabled(model.simulatorToolBusy || model.session(for: project)?.state.isBusy == true)
+                        Button(L10n.text("Reset app permissions for {0}", project.name), systemImage: "lock.rotation") {
+                            model.resetProjectPermissions(project.id)
+                        }.disabled(model.session(for: project)?.hasWork == true || model.simulatorToolBusy)
+                    }
                     Button(L10n.text("Change location for {0}", project.name), systemImage: "folder.badge.gearshape") {
                         model.openProject(replacing: project.id)
                     }.disabled(busy || model.simulatorToolBusy)
@@ -717,19 +770,18 @@ private struct SavedProjectSettingsRow: View {
 
 struct ProjectEditor: View {
     @ObservedObject var model: AppModel
-    @State private var project: Project
-    init(model: AppModel, initial: Project) {
-        self.model = model
-        _project = State(initialValue: initial)
-    }
+    let project: Project
     private var busy: Bool { model.manager.hasActiveSessions(for: project.id) }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 24) {
             SettingsSection(L10n.text("Project Options")) {
                 SettingsField(L10n.text("Name")) {
-                    TextField(L10n.text("Project name"), text: $project.name)
-                        .textFieldStyle(.roundedBorder).accessibilityLabel(L10n.text("Project name"))
-                        .onSubmit { save() }
+                    TextField(
+                        L10n.text("Project name"),
+                        text: Binding(get: { project.name }, set: { name in save { $0.name = name } })
+                    )
+                    .textFieldStyle(.roundedBorder).accessibilityLabel(L10n.text("Project name"))
                 }.disabled(busy)
                 Divider()
                 SettingsField(L10n.text("Device and Mode")) { DeviceMenu(model: model) }
@@ -750,37 +802,29 @@ struct ProjectEditor: View {
                     HStack(spacing: 8) {
                         TextField(
                             L10n.text("Automatic / FVM"),
-                            text: Binding(
-                                get: { project.sdkPath ?? "" },
-                                set: {
-                                    project.sdkPath = $0.isEmpty ? nil : $0
-                                    save()
-                                })
+                            text: Binding(get: { project.sdkPath ?? "" }, set: setSDK)
                         )
                         .textFieldStyle(.roundedBorder).accessibilityLabel(L10n.text("Project Flutter SDK"))
                         Button(L10n.text("Choose…")) {
-                            model.chooseSDK {
-                                project.sdkPath = $0
-                                save()
-                            }
+                            model.chooseSDK(setSDK)
                         }.controlSize(.small)
                     }
                 }
             }.disabled(busy)
             if busy {
-                Text(L10n.text("Press Stop to change launch options. Switching projects preserves the session."))
+                Text(L10n.text("Stop all sessions for this project to edit its name or Flutter SDK."))
                     .font(.callout).foregroundStyle(.secondary)
             }
-
         }
-        .onChange(of: project) { _, _ in save() }
-        .onReceive(model.store.$projects) { projects in
-            if let updated = projects.first(where: { $0.id == project.id }), updated != project { project = updated }
-        }
-
     }
-    private func save() {
-        guard !busy else { return }
-        model.store.update(project)
+
+    private func setSDK(_ path: String) {
+        save { $0.sdkPath = path.isEmpty ? nil : path }
+    }
+
+    private func save(_ edit: (inout Project) -> Void) {
+        guard !busy, var current = model.store.projects.first(where: { $0.id == project.id }) else { return }
+        edit(&current)
+        model.store.update(current)
     }
 }

@@ -130,6 +130,43 @@ public struct Project: Codable, Identifiable, Equatable {
         lastOpened = Date()
         launch = .init()
     }
+
+    /// Only resolve a literal target setting. Leave ambiguous projects and substitutions to Xcode.
+    public func simulatorBundleIdentifier() -> String? {
+        let file = URL(fileURLWithPath: path).appendingPathComponent("ios/Runner.xcodeproj/project.pbxproj")
+        guard let data = try? Data(contentsOf: file),
+            let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+            let objects = plist["objects"] as? [String: [String: Any]],
+            let rootID = plist["rootObject"] as? String, let root = objects[rootID],
+            root["isa"] as? String == "PBXProject", let targets = root["targets"] as? [String],
+            targets.allSatisfy({ objects[$0] != nil })
+        else { return nil }
+        let apps = targets.compactMap { objects[$0] }.filter {
+            $0["isa"] as? String == "PBXNativeTarget"
+                && $0["productType"] as? String == "com.apple.product-type.application"
+        }
+        func settings(_ owner: [String: Any]) -> [String: Any]? {
+            guard let listID = owner["buildConfigurationList"] as? String, let list = objects[listID],
+                list["isa"] as? String == "XCConfigurationList", let ids = list["buildConfigurations"] as? [String],
+                ids.allSatisfy({ objects[$0]?["isa"] as? String == "XCBuildConfiguration" })
+            else { return nil }
+            let matches = ids.compactMap { objects[$0] }.filter { $0["name"] as? String == launch.buildConfiguration }
+            guard matches.count == 1, let settings = matches.first?["buildSettings"] as? [String: Any],
+                !settings.keys.contains(where: {
+                    $0.hasPrefix("PRODUCT_BUNDLE_IDENTIFIER[") || $0.hasPrefix("SDKROOT[")
+                })
+            else { return nil }
+            return settings
+        }
+        guard apps.count == 1, let app = apps.first, app["name"] as? String == launch.scheme,
+            let target = settings(app), let project = settings(root),
+            let sdk = (target["SDKROOT"] ?? project["SDKROOT"]) as? String,
+            ["iphoneos", "iphonesimulator"].contains(sdk),
+            let identifier = target["PRODUCT_BUNDLE_IDENTIFIER"] as? String,
+            identifier.range(of: #"^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+\z"#, options: .regularExpression) != nil
+        else { return nil }
+        return identifier
+    }
 }
 
 public struct SimulatorDevice: Codable, Identifiable, Equatable {
@@ -187,7 +224,7 @@ public struct SimulatorDevice: Codable, Identifiable, Equatable {
             .map {
                 SimulatorDevice(
                     udid: $0.id, name: $0.name, state: $0.emulator ? "Booted" : "Available", runtime: $0.sdk,
-                    isPhysical: ["ios", "android"].contains($0.targetPlatform) && !$0.emulator,
+                    isPhysical: ($0.targetPlatform == "ios" || $0.targetPlatform.hasPrefix("android")) && !$0.emulator,
                     targetPlatform: $0.targetPlatform, isEmulator: $0.emulator)
             }
     }
@@ -248,11 +285,15 @@ public enum SimulatorWindowIdentity {
     public static func matches(title: String, device: SimulatorDevice, knownDevices: [SimulatorDevice]) -> Bool {
         guard matches(title: title, device: device) else { return false }
         if title.localizedCaseInsensitiveContains(device.id) { return true }
-        let sameName = Set(
-            knownDevices.filter {
-                $0.isIOSSimulator && $0.name.caseInsensitiveCompare(device.name) == .orderedSame
-            }.map(\.id))
-        return sameName == [device.id]
+        guard knownDevices.contains(where: { $0.id == device.id }) else { return false }
+        // A dash or parenthesis can be part of a device name as well as the runtime suffix.
+        return !knownDevices.contains { other in
+            guard other.isIOSSimulator, other.id != device.id else { return false }
+            if title.localizedCaseInsensitiveContains(other.id) { return true }
+            if other.name.caseInsensitiveCompare(device.name) == .orderedSame { return true }
+            return other.name.count > device.name.count && other.name.hasPrefix(device.name)
+                && matches(title: title, device: other)
+        }
     }
     public static func matches(title: String, device: SimulatorDevice) -> Bool {
         guard device.isIOSSimulator else { return false }
@@ -281,7 +322,8 @@ public enum PanelSide: String, CaseIterable {
 
 public enum PanelPlacement {
     public static func attachedSize(window: CGRect, visible: CGRect) -> CGSize {
-        CGSize(width: max(1, min(window.width, visible.width)), height: 40)
+        // Seven compact controls, two drag handles, gaps and edge insets.
+        CGSize(width: min(max(220, window.width), visible.width), height: 40)
     }
     /// AX uses logical points with a top-left origin on the primary display.
     public static func appKitRect(ax: CGRect, primaryTop: CGFloat) -> CGRect {

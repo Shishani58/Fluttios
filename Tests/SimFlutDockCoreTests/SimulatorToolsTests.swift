@@ -4,6 +4,69 @@ import XCTest
 
 final class SimulatorToolsTests: XCTestCase {
     private let device = SimulatorDevice(udid: "SIM-A", name: "iPhone", state: "Booted")
+    func testRunningAppRequiresExactBundleAndLivePIDOnEveryBootedSimulator() async throws {
+        let devices =
+            (1...6).map { SimulatorDevice(udid: "SIM-\($0)", name: "iPhone", state: "Booted") } + [
+                SimulatorDevice(udid: "OFF", name: "iPhone", state: "Shutdown"),
+                SimulatorDevice(udid: "UNAVAILABLE", name: "iPhone", state: "Booted", isAvailable: false),
+                SimulatorDevice(udid: "PHONE", name: "Phone", state: "Booted", isPhysical: true),
+                SimulatorDevice(udid: "OTHER", name: "Watch", state: "Booted", targetPlatform: "watchos"),
+            ]
+        let matches = try await SimulatorService.runningSimulators(bundleID: "com.example.app", on: devices) { id in
+            let header = "PID\tStatus\tLabel\n"
+            switch id {
+            case "SIM-1", "SIM-6": return header + "312\t0\tUIKitApplication:com.example.app[a120][rb-legacy]"
+            case "SIM-2": return header + "- 0 UIKitApplication:com.example.app[a120]"
+            case "SIM-3": return header + "312 0 UIKitApplication:com.example.app.dev[a120]"
+            case "SIM-4": return header + "0 0 UIKitApplication:com.example.app[a120]"
+            case "SIM-5": return header + "312 0 OtherService:com.example.app[a120]"
+            default: throw SimFlutDockError.message("Unexpected device \(id)")
+            }
+        }
+        XCTAssertEqual(matches.map(\.id), ["SIM-1", "SIM-6"])
+    }
+
+    func testFailedProbeDoesNotHideConfirmedAppOrReportFalseAbsence() async throws {
+        let second = SimulatorDevice(udid: "SIM-B", name: "iPad", state: "Booted")
+        for malformed in [true, false] {
+            let matches = try await SimulatorService.runningSimulators(
+                bundleID: "com.example.app", on: [device, second]
+            ) { id in
+                if id == "SIM-A" { return "PID Status Label\n312 0 UIKitApplication:com.example.app[a120]" }
+                if malformed { return "No process list" }
+                throw SimFlutDockError.timeout("launchctl")
+            }
+            XCTAssertEqual(matches, [device])
+        }
+        do {
+            _ = try await SimulatorService.runningSimulators(bundleID: "com.example.app", on: [device, second]) { id in
+                if id == "SIM-A" { return "PID Status Label\n" }
+                throw SimFlutDockError.timeout("launchctl")
+            }
+            XCTFail("An incomplete scan cannot establish that the app is stopped")
+        } catch {}
+    }
+
+    func testPreferredRunningSimulatorCancelsOtherProbes() async throws {
+        let second = SimulatorDevice(udid: "SIM-B", name: "iPad", state: "Booted")
+        let matches = try await SimulatorService.runningSimulators(
+            bundleID: "com.example.app", on: [device, second], preferredID: second.id
+        ) { id in
+            if id == "SIM-A" {
+                try await Task.sleep(for: .seconds(2))
+                XCTFail("Unneeded probe should have been cancelled")
+            }
+            return "PID Status Label\n312 0 UIKitApplication:com.example.app[a120]"
+        }
+        XCTAssertEqual(matches, [second])
+    }
+
+    func testDeviceHubOpensOnlyTheRequestedSimulator() throws {
+        let id = UUID().uuidString
+        XCTAssertEqual(try SimulatorHost.deviceURL(id).absoluteString, "devices://device/open?id=\(id)")
+        XCTAssertThrowsError(try SimulatorHost.deviceURL("booted"))
+        XCTAssertThrowsError(try SimulatorHost.deviceURL(id + "&id=other"))
+    }
     func testCommandsAlwaysTargetExactDeviceAndApplication() throws {
         XCTAssertEqual(
             try SimulatorToolCommand.arguments(device: device, operation: "permissions", value: "com.example.app"),

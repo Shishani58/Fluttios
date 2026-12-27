@@ -342,28 +342,56 @@ final class SessionControlTests: XCTestCase {
     @MainActor func testRerunStopsOnlyTheExplicitLaunchAndRetriesDoNotRerunAgain() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
+        try "name: example\ndependencies:\n  flutter:\n    sdk: flutter\n".write(
+            to: fixture.directory.appendingPathComponent("pubspec.yaml"), atomically: true, encoding: .utf8)
+        let store = ProjectStore(file: fixture.directory.appendingPathComponent("projects.json"))
+        var project = try store.open(fixture.directory)
         let manager = SessionManager(simulators: SimulatorService())
-        let control = SessionControl(manager: manager)
-        let project = Project(name: "Rerun", path: "/nonexistent-fluttios-rerun-test")
+        let control = SessionControl(manager: manager, store: store)
         let device = SimulatorDevice(udid: "D1", name: "First", state: "Booted")
-        let other = SimulatorDevice(udid: "D2", name: "Second", state: "Booted")
+        let other = SimulatorDevice(udid: "D2", name: "Second", state: "Available", isPhysical: true)
         let first = manager.session(for: project.id, deviceID: device.id)
         let second = manager.session(for: project.id, deviceID: other.id)
-        // Fixture controls only Flutter process I/O, while real SessionManager owns the rerun.
-        var fixtureProject = project
-        fixtureProject.path = "/tmp"
-        try fixture.start(first, project: fixtureProject, device: device)
-        try fixture.start(second, project: fixtureProject, device: other)
+        try fixture.start(first, project: project, device: device)
+        try fixture.start(second, project: project, device: other)
         defer {
             first.stop()
             second.stop()
         }
         try await wait { first.state == .running && second.state == .running }
         let original = first.launchID
+        project.deviceID = other.id
+        project.launch.setMode(.release)
+        store.update(project)
+        let details = try await invoke(control, "get_session", ["session_id": first.id.uuidString])
+        let snapshot = try XCTUnwrap(details["session"] as? [String: Any])
+        XCTAssertEqual(snapshot["mode"] as? String, "debug")
+        let actions = try XCTUnwrap(snapshot["available_actions"] as? [String])
+        XCTAssertTrue(actions.contains("hot_reload"))
+        XCTAssertFalse(actions.contains("rerun_session"))
+        _ = try await invoke(
+            control, "rerun_session", command(first, requestID: "unsupported"), error: "ACTION_UNAVAILABLE")
+        project.launch.setMode(.debug)
+        project.sdkPath = fixture.directory.appendingPathComponent("missing/flutter").path
+        store.update(project)
+        let invalid = command(first, requestID: "missing-sdk")
+        _ = try await invoke(control, "rerun_session", invalid, error: "COMMAND_FAILED")
+        XCTAssertEqual(first.launchID, original)
+        XCTAssertEqual(first.state, .running)
+        XCTAssertTrue(first.isAlive)
+
+        project.sdkPath = fixture.script.path
+        project.launch.entrypoint = "lib/staging.dart"
+        store.update(project)
+        _ = try await invoke(control, "rerun_session", invalid, error: "COMMAND_FAILED")
+        XCTAssertEqual(first.launchID, original)
         let args = command(first, requestID: "one-rerun")
         let result = try await invoke(control, "rerun_session", args)
         XCTAssertEqual(result["status"] as? String, "started")
         XCTAssertNotEqual(first.launchID, original)
+        XCTAssertEqual(first.launchProject?.launch, project.launch)
+        XCTAssertEqual(first.device?.id, device.id)
+        XCTAssertEqual(store.selected?.deviceID, other.id)
         let newLaunch = first.launchID
         let retry = try await invoke(control, "rerun_session", args)
         XCTAssertTrue(NSDictionary(dictionary: result).isEqual(to: retry))
@@ -494,11 +522,12 @@ final class SessionControlTests: XCTestCase {
         init(holdRestart: Bool = false, restartCode: Int = 0) throws {
             directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            script = directory.appendingPathComponent("flutter.py")
+            script = directory.appendingPathComponent("flutter")
             gate = directory.appendingPathComponent("release")
             try """
             #!/usr/bin/python3
             import json, os, sys, time
+            if "--version" in sys.argv: sys.exit(1)  # Stop preparation before real device discovery.
             def send(message): print(json.dumps([message]), flush=True)
             send({"event":"app.start","params":{"appId":"app"}})
             send({"event":"app.started","params":{"appId":"app"}})

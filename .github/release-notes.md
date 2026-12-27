@@ -1,17 +1,25 @@
-## SimFlutDock 1.0.10
+## SimFlutDock 1.1.0
 
-- Search and filter logs, pause scrolling, open Dart source references, and copy error reports with launch details.
-- Open DevTools for the selected running session with one click.
-- Rerun stops, rebuilds and relaunches only the selected session; its new Play/repeat icon distinguishes it from Hot Restart.
-- Expanded local MCP: discover saved projects/devices, start a saved configuration, rerun, open deep links, and capture screenshots on iOS Simulator or Android. Python 3 required. [MCP guide](https://github.com/Shishani58/Fluttios/blob/v1.0.10/docs/mcp.md).
+![SimFlutDock project tiles](https://raw.githubusercontent.com/Shishani58/Fluttios/v1.1.0/docs/images/projects-dark.png)
 
-- Поиск и фильтр ошибок в логах, пауза прокрутки, переход к Dart-исходникам и копирование отчёта с параметрами запуска.
-- Открытие DevTools выбранной работающей сессии одной кнопкой.
-- Rerun останавливает, пересобирает и запускает только выбранную сессию; новая иконка Play со стрелкой отличается от Hot Restart.
-- Расширенный локальный MCP: проекты и устройства, запуск сохранённой конфигурации, Rerun, deep links и скриншоты iOS Simulator/Android. Нужен Python 3. [Подключение](https://github.com/Shishani58/Fluttios/blob/v1.0.10/docs/mcp.md).
+**Project tiles and Smart Run**
 
-Download **SimFlutDock-1.0.10.dmg** below. **macOS 14+ · Apple Silicon + Intel**. Drag the app to Applications. Flutter SDK and full Xcode required.
+- Pick a Flutter project in the macOS menu bar, then choose its device and launch mode right on the tile.
+- Smart Run starts the app or updates the selected session with Hot Reload, Hot Restart or Rerun. Use the arrow for manual actions. Open the project to reload its active Debug sessions together.
+- Choose compact, medium or large tiles in Settings → General. Preview the size, switch between a row and a grid, and show controls on hover.
+- Improved panel positioning, Dart logs and checks before restarting a session through [MCP](https://github.com/Shishani58/Fluttios/blob/v1.1.0/docs/mcp.md).
 
-Скачайте **SimFlutDock-1.0.10.dmg** ниже и перенесите приложение в Applications. Нужны Flutter SDK и полный Xcode.
+**Плитки проектов и умный запуск**
 
-Ad-hoc signed, not notarized by Apple. / Ad-hoc подпись, без notarization Apple. [Apple guidance](https://support.apple.com/en-us/102445).
+- Откройте проекты в строке меню macOS. Устройство и режим запуска можно выбрать прямо на плитке.
+- Одной кнопкой можно запустить приложение или выбрать Hot Reload, Hot Restart либо Rerun для работающей сессии. Стрелка открывает ручные действия. Внутри проекта можно обновить все его активные Debug-сессии.
+- В разделе «Настройки → Общие» выберите один из трёх размеров с предпросмотром, расположите плитки в ряд или в две колонки и настройте показ кнопок при наведении.
+- Улучшены размещение панели, работа с логами Dart и проверки перед повторным запуском через MCP.
+
+### Download / Установка
+
+**SimFlutDock-1.1.0.dmg** · macOS 14+ · Apple Silicon + Intel · Flutter SDK · Xcode
+
+Drag SimFlutDock to Applications. The build is ad-hoc signed and has not been notarized by Apple. [Apple guidance](https://support.apple.com/en-us/102445).
+
+Перетащите SimFlutDock в «Программы». У сборки подпись ad-hoc, она не прошла нотарификацию Apple. [Инструкция Apple](https://support.apple.com/ru-ru/102445).

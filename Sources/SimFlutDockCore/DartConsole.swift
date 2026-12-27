@@ -30,6 +30,9 @@ import Foundation
             throw SimFlutDockError.message(L10n.text("Flutter returned an unsupported Dart VM address."))
         }
         let socket = URLSession.shared.webSocketTask(with: url)
+        // A large write arrives as a single message. Exceeding the 1 MiB default
+        // drops the whole connection.
+        socket.maximumMessageSize = 64 * 1_024 * 1_024
         self.socket = socket
         socket.resume()
         receiver = Task { [weak self] in
@@ -66,14 +69,21 @@ import Foundation
             }
             for isolate in isolates {
                 guard let id = isolate["id"] as? String, isolate["isSystemIsolate"] as? Bool != true else { continue }
-                try await resumeStartupIsolate(id)
+                if try await !resumeStartupIsolate(id) { keepResuming(id) }
             }
         }
     }
-    private func resumeStartupIsolate(_ id: String) async throws {
-        guard !closed, resumingIsolates.insert(id).inserted else { return }
+    // A paused isolate sends no second PauseStart, so giving up would leave it frozen.
+    private func keepResuming(_ id: String) {
+        Task { [weak self] in
+            do { while try await self?.resumeStartupIsolate(id) == false {} } catch { self?.failed(error) }
+        }
+    }
+    /// Returns false when the VM did not answer in time and the isolate may still be paused.
+    private func resumeStartupIsolate(_ id: String) async throws -> Bool {
+        guard !closed, resumingIsolates.insert(id).inserted else { return true }
         defer { resumingIsolates.remove(id) }
-        try await recoverStartupTimeout(isolateID: id) {
+        return try await recoverStartupTimeout(isolateID: id) {
             let detail = try await rpc.request("getIsolate", params: ["isolateId": id], timeout: 20)
             let state = (detail["result"] as? [String: Any])?["pauseEvent"] as? [String: Any]
             // A timed-out resume may have succeeded. Recheck before retrying so a
@@ -83,14 +93,14 @@ import Foundation
             }
         }
     }
-    private func recoverStartupTimeout(
+    @discardableResult private func recoverStartupTimeout(
         isolateID: String = "VM", _ operation: () async throws -> Void
-    ) async throws {
+    ) async throws -> Bool {
         for attempt in 0..<2 {
-            guard !closed else { return }
+            guard !closed else { return true }
             do {
                 try await operation()
-                return
+                return true
             } catch let error as SimFlutDockError {
                 guard case .timeout = error else { throw error }
                 if attempt == 1 {
@@ -99,6 +109,7 @@ import Foundation
                 }
             }
         }
+        return false
     }
     /// Heap usage of the main Dart isolate; not the application's total RSS.
     public func mainIsolateHeapBytes() async throws -> Int64? {
@@ -134,9 +145,7 @@ import Foundation
             let isolate = event["isolate"] as? [String: Any], isolate["isSystemIsolate"] as? Bool != true,
             let id = isolate["id"] as? String
         {
-            Task { [weak self] in
-                do { try await self?.resumeStartupIsolate(id) } catch { self?.failed(error) }
-            }
+            keepResuming(id)
             return
         }
         guard object["method"] as? String == "streamNotify", let params = object["params"] as? [String: Any],

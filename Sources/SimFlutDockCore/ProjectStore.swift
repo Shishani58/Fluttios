@@ -20,6 +20,9 @@ import Foundation
         if FileManager.default.fileExists(atPath: self.file.path) {
             do {
                 let archive = try JSONDecoder().decode(Archive.self, from: Data(contentsOf: self.file))
+                guard Set(archive.projects.map(\.id)).count == archive.projects.count else {
+                    throw SimFlutDockError.message(L10n.text("Multiple projects have the same identifier"))
+                }
                 projects = archive.projects
                 selectedID = archive.selectedID
             } catch {
