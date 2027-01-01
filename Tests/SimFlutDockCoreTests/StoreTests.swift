@@ -3,6 +3,24 @@ import XCTest
 @testable import SimFlutDockCore
 
 final class StoreTests: XCTestCase {
+    @MainActor func testRecentProjectsOrderAndFallback() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        var first = Project(name: "A", path: "/A")
+        var second = Project(name: "B", path: "/B")
+        first.lastOpened = Date(timeIntervalSince1970: 1)
+        second.lastOpened = first.lastOpened
+        try JSONEncoder().encode(["projects": [first, second]]).write(to: file)
+        let store = ProjectStore(file: file)
+        XCTAssertEqual(store.recentProjects.map(\.id), [first.id, second.id])
+        store.select(second.id)
+        XCTAssertEqual(store.recentProjects.map(\.id), [second.id, first.id])
+        store.remove(second.id)
+        XCTAssertEqual(store.recentProjects.first?.id, first.id)
+        store.remove(first.id)
+        XCTAssertNil(store.recentProjects.first)
+    }
+
     @MainActor func testClearingSavedProjectsPersistsEmptyListAndPreservesFiles() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }

@@ -95,6 +95,56 @@ final class MemoryLifecycleTests: XCTestCase {
         try await wait { !other.isAlive }
     }
 
+    @MainActor func testForceQuitReapsFlutterAndCompiler() async throws {
+        // Run a real FlutterSession in a disposable copy of the test host.
+        let key = "FLUTTIOS_CRASH_TEST_DIRECTORY"
+        if let path = ProcessInfo.processInfo.environment[key] {
+            let session = FlutterSession(projectID: UUID())
+            try session.start(
+                executable: path + "/flutter", project: Project(name: "Crash", path: path),
+                device: SimulatorDevice(udid: "D", name: "Test", state: "Booted"),
+                bundleID: "com.test.crash", captureDartConsole: false)
+            try await wait { !session.isAlive }
+            return
+        }
+
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try executable(
+            """
+            #!/bin/sh
+            trap '' TERM HUP
+            /bin/sleep 60 &
+            echo "$$ $!" > starting
+            mv starting ready
+            wait
+            """, at: directory.appendingPathComponent("flutter"))
+        let host = Process()
+        host.executableURL = Bundle.main.executableURL
+        host.arguments = [
+            "-XCTest", "SimFlutDockCoreTests.MemoryLifecycleTests/testForceQuitReapsFlutterAndCompiler",
+            Bundle(for: Self.self).bundlePath,
+        ]
+        host.environment = ProcessInfo.processInfo.environment.merging([key: directory.path]) { _, new in new }
+        host.standardOutput = FileHandle.nullDevice
+        try host.run()
+        defer { if host.isRunning { kill(host.processIdentifier, SIGKILL) } }
+        let ready = directory.appendingPathComponent("ready")
+        try await wait { !host.isRunning || FileManager.default.fileExists(atPath: ready.path) }
+        let pids = try String(contentsOf: ready).split(whereSeparator: \.isWhitespace).compactMap { Int32($0) }
+        XCTAssertEqual(pids.count, 2)
+        defer { for pid in pids where kill(pid, 0) == 0 { kill(pid, SIGKILL) } }
+        XCTAssertTrue(pids.allSatisfy { kill($0, 0) == 0 })
+        XCTAssertEqual(kill(host.processIdentifier, SIGKILL), 0)
+        host.waitUntilExit()
+        for _ in 0..<100 {
+            if pids.allSatisfy({ kill($0, 0) == -1 && errno == ESRCH }) { return }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        for pid in pids { XCTAssertEqual(kill(pid, 0), -1, "PID \(pid) survived its owner") }
+    }
+
     private func executable(_ source: String, at url: URL) throws {
         try source.write(to: url, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)

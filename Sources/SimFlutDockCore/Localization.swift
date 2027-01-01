@@ -93,8 +93,6 @@ public enum L10n {
         }
     }()
     static let russian: [String: String] = [
-        "Smart Run applies the new mode on the next launch.":
-            "Умный запуск применит новый режим при следующем запуске.",
         "Stop on {0}": "Остановить на {0}",
         "Show {0} on {1}": "Показать {0} на {1}",
         "Show {0} in Simulator": "Показать {0} в симуляторе",
@@ -144,6 +142,10 @@ public enum L10n {
         "Unknown": "Неизвестно",
         "Logs": "Логи",
         "Open DevTools for the selected session": "Открыть DevTools выбранной сессии",
+        "Open DevTools in Browser": "Открыть DevTools в браузере",
+        "Waiting for the DevTools link from Flutter.": "Ожидаем ссылку на DevTools от Flutter.",
+        "DevTools is available when Flutter provides a link for a Debug or Profile session.":
+            "Запустите проект в режиме Debug или Profile. Ссылка на DevTools появится, когда её передаст Flutter.",
         "Checks at launch, at most once a day. A manual check also downloads the update.":
             "Проверка при запуске, не чаще раза в сутки. При ручной проверке обновление также скачивается.",
         "The update will be downloaded and prepared automatically. You choose when to quit and install it.":
@@ -214,6 +216,9 @@ public enum L10n {
         "Flutter could not update the app.": "Flutter не смог обновить приложение.",
         "Hot restart completed.": "Hot restart завершён.",
         "Hot reload completed.": "Hot reload завершён.",
+        "Hot Reload failed ({0}). Trying Hot Restart.": "Ошибка Hot Reload ({0}). Пробуем Hot Restart.",
+        "Hot Restart failed ({0}). Trying Rerun.": "Ошибка Hot Restart ({0}). Пробуем Rerun.",
+        "Hot Reload and Hot Restart are unavailable. Trying Rerun.": "Hot Reload и Hot Restart недоступны. Пробуем Rerun.",
         "Stopping app": "Остановка приложения",
         "Flutter did not exit normally; terminating the process owned by this session.":
             "Flutter не завершился штатно; завершаем принадлежащий сессии процесс.",
@@ -433,6 +438,8 @@ public enum L10n {
         "Tools": "Инструменты",
         "Panel": "Панель",
         "Show Panel": "Показать панель",
+        "Hide Panel": "Скрыть панель",
+        "Hide the panel. Option-click the menu bar icon to show it again.": "Скрыть панель. Чтобы вернуть её, нажмите на значок в строке меню с зажатой Option.",
         "Open Project…": "Открыть проект…",
         "Save Error": "Ошибка сохранения",
         "Retry Saving with Backup": "Повторить сохранение с резервной копией",
@@ -499,8 +506,8 @@ public enum L10n {
         "Panel Placement": "Расположение панели",
         "Menu Bar Icon": "Иконка в строке меню",
         "Click to hide or show the unbound panel": "Скрывать и показывать непривязанную панель по нажатию",
-        "Click to open projects. Option-click to show the panel or hide it when detached.":
-            "Клик открывает проекты. Клик с Option показывает панель или скрывает её, если она не привязана к симулятору.",
+        "Click to open projects. Right-click for Smart Run on the most recently opened project.":
+            "Клик открывает проекты. Правый клик выполняет умный запуск последнего открытого проекта.",
         "Simulator Side": "Сторона Simulator",
         "Side of the Simulator window": "Сторона окна Simulator",
         "For this device, the panel works independently of Simulator.":
@@ -568,7 +575,8 @@ public enum L10n {
         "Clear": "Очистить",
         "Up to 2000 entries per session • quitting the app requires a new Run":
             "До 2000 записей на сессию • полное завершение приложения требует нового Run",
-        "Projects • Option-click for panel": "Проекты • Клик с Option открывает панель",
+        "Projects • Right-click for Smart Run • Option-click for panel":
+            "Проекты • Правый клик — умный запуск • Клик с Option — панель",
         "SimFlutDock — Projects and Settings": "SimFlutDock — проекты и настройки",
         "SimFlutDock — Logs": "SimFlutDock — логи",
         "Stop Flutter sessions and quit?": "Остановить Flutter-сессии и выйти?",

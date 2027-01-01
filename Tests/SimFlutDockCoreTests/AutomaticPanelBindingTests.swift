@@ -34,6 +34,22 @@ final class AutomaticPanelBindingTests: XCTestCase {
         XCTAssertEqual(binding.windowID, launched)
     }
 
+    func testManualHideSurvivesWindowDiscoveryAndHostRelaunchUntilExplicitShow() {
+        var binding = AutomaticPanelBinding()
+        let first = UUID()
+        let second = UUID()
+        XCTAssertTrue(binding.update(windowIDs: [first], focusedID: first))
+        binding.hide()
+        XCTAssertFalse(binding.update(windowIDs: [first, second], focusedID: second))
+        XCTAssertEqual(binding.windowID, second)
+        XCTAssertFalse(binding.update(windowIDs: [], focusedID: nil))
+        XCTAssertFalse(binding.update(windowIDs: [first], focusedID: first))
+        XCTAssertFalse(binding.isShown)
+        binding.show()
+        XCTAssertTrue(binding.isShown)
+        XCTAssertTrue(binding.update(windowIDs: [first, second], focusedID: second))
+    }
+
     func testMultipleWindowsUseFocusWithoutArbitrarySelection() {
         var binding = AutomaticPanelBinding()
         let first = UUID()

@@ -170,6 +170,7 @@ struct PanelDragHandle: NSViewRepresentable {
 struct PanelView: View {
     @ObservedObject var model: AppModel
     @State private var showingError = false
+    @State private var showingDevTools = false
     private var hasError: Bool { model.message != nil || model.selectedSession?.error != nil }
     private var blockSeparator: some View {
         Group {
@@ -222,7 +223,7 @@ struct PanelView: View {
                 .accessibilityLabel(L10n.text("Show logs for the selected project"))
                 .help(L10n.text("Show logs for the selected project"))
                 Button {
-                    model.openDevTools()
+                    showingDevTools.toggle()
                 } label: {
                     Label {
                         Text("DevTools")
@@ -232,9 +233,14 @@ struct PanelView: View {
                 }
                 .labelStyle(PanelLabelStyle())
                 .buttonStyle(PanelButtonStyle(width: metrics.devTools))
-                .disabled(!model.canOpenDevTools)
-                .accessibilityLabel(L10n.text("Open DevTools for the selected session"))
+                .accessibilityLabel("DevTools")
                 .help(L10n.text("Open DevTools for the selected session"))
+                .popover(isPresented: $showingDevTools, arrowEdge: .bottom) {
+                    DevToolsPanel(model: model) { page in
+                        showingDevTools = false
+                        model.openDevTools(page: page)
+                    }
+                }
                 Color.clear
                     .frame(width: metrics.icon, height: PanelMetrics.controlHeight)
                     .overlay {
@@ -319,6 +325,16 @@ struct PanelView: View {
                             }
                         }.padding(16).frame(width: 300, alignment: .leading)
                     }
+                Button {
+                    showingDevTools = false
+                    model.hidePanel()
+                } label: {
+                    PanelIcon(symbol: "xmark")
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(PanelButtonStyle(width: metrics.icon))
+                .accessibilityLabel(L10n.text("Hide Panel"))
+                .help(L10n.text("Hide the panel. Option-click the menu bar icon to show it again."))
             }
         }
         .environment(\.panelControlWidth, metrics.icon)
@@ -328,7 +344,78 @@ struct PanelView: View {
         .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5))
         .onChange(of: model.message) { _, message in if message != nil { showingError = true } }
+        .onChange(of: model.selectedSession?.launchID) { _, _ in showingDevTools = false }
         .onChange(of: model.checkingLaunchDevice) { _, checking in if checking { showingError = false } }
         .onChange(of: model.selectedSession?.error) { _, error in showingError = error != nil || model.message != nil }
+    }
+}
+
+private struct DevToolsPanel: View {
+    @ObservedObject var model: AppModel
+    let open: (String?) -> Void
+    @State private var heapBytes: Int64?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("DevTools").font(.headline)
+                Spacer()
+                if let heapBytes {
+                    Text("Dart · " + ByteCountFormatter.string(fromByteCount: heapBytes, countStyle: .memory))
+                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                }
+            }
+            if let session = model.selectedSession, session.hasWork,
+                let project = session.launchProject, let device = session.device
+            {
+                Text("\(project.name) · \(device.name) · \(project.launch.mode.title)")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            if let session = model.selectedSession, session.canOpenDevTools {
+                Divider()
+                if session.launchProject?.launch.mode == .debug {
+                    tool("Flutter Inspector", icon: "viewfinder", page: "inspector")
+                    tool("Debugger", icon: "ladybug", page: "debugger")
+                }
+                tool("Performance", icon: "gauge.with.dots.needle.67percent", page: "performance")
+                tool("CPU Profiler", icon: "cpu", page: "cpu-profiler")
+                tool("Memory", icon: "memorychip", page: "memory")
+                tool("Network", icon: "network", page: "network")
+                tool("Logging", icon: "text.alignleft", page: "logging")
+                Divider()
+                Button(L10n.text("Open DevTools in Browser"), systemImage: "safari") { open(nil) }
+            } else if let session = model.selectedSession, session.hasWork, session.launchProject?.launch.mode != .release {
+                Text(L10n.text("Waiting for the DevTools link from Flutter."))
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text(L10n.text("DevTools is available when Flutter provides a link for a Debug or Profile session."))
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(14).frame(width: 290, alignment: .leading)
+        .task(id: model.canOpenDevTools) {
+            heapBytes = nil
+            guard let session = model.selectedSession, session.canOpenDevTools else { return }
+            while !Task.isCancelled {
+                let bytes = await session.mainIsolateHeapBytes()
+                guard !Task.isCancelled, let bytes else { return }
+                heapBytes = bytes
+                do { try await Task.sleep(for: .seconds(3)) } catch { return }
+            }
+        }
+    }
+
+    private func tool(_ title: String, icon: String, page: String) -> some View {
+        Button { open(page) } label: {
+            HStack {
+                Image(systemName: icon).frame(width: 20)
+                Text(title)
+                Spacer()
+                Image(systemName: "arrow.up.right").font(.caption).foregroundStyle(.secondary)
+            }
+            .padding(.vertical, 4).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(L10n.text("Open DevTools in Browser"))
     }
 }

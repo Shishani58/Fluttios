@@ -32,6 +32,42 @@ final class LaunchModeTests: XCTestCase {
     }
     private let simulator = SimulatorDevice(udid: "SIM", name: "iPhone", state: "Booted")
     private let phone = SimulatorDevice(udid: "PHONE", name: "iPhone", state: "Подключено", isPhysical: true)
+    func testPhysicalDefaultsAndManualModesFollowTheProjectAndDevice() throws {
+        let android = SimulatorDevice(
+            udid: "PIXEL", name: "Pixel", state: "Available", isPhysical: true, targetPlatform: "android-arm64")
+        let emulator = SimulatorDevice(
+            udid: "EMU", name: "Emulator", state: "Booted", targetPlatform: "android-arm64", isEmulator: true)
+        var project = Project(name: "Example", path: "/tmp")
+        project.selectDevice(phone)
+        XCTAssertEqual(project.launch.mode, .profile)
+        XCTAssertTrue(try project.launch.validatedArguments(for: phone).contains("--profile"))
+        project.chooseMode(.debug)
+        project.selectDevice(android)
+        XCTAssertEqual(project.launch.mode, .profile)
+        project.chooseMode(.release)
+        project.selectDevice(simulator)
+        XCTAssertEqual(project.launch.mode, .debug)
+        project = try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(project))
+        project.selectDevice(phone)
+        XCTAssertEqual(project.launch.mode, .debug)
+        project.selectDevice(android)
+        XCTAssertEqual(project.launch.mode, .release)
+        project.selectDevice(emulator)
+        XCTAssertEqual(project.launch.mode, .debug)
+        project.selectDevice(nil)
+        XCTAssertEqual(project.launch.mode, .debug)
+        project.selectDevice(phone, activeMode: .profile)
+        XCTAssertEqual(project.launch.mode, .debug)
+    }
+
+    func testSelectingLiveDeviceKeepsItsModeUntilUserChangesIt() {
+        var project = Project(name: "Live", path: "/tmp")
+        project.selectDevice(phone, activeMode: .release)
+        XCTAssertEqual(project.launch.mode, .release)
+        project.chooseMode(.debug)
+        project.selectDevice(phone, activeMode: .release)
+        XCTAssertEqual(project.launch.mode, .debug)
+    }
     func testAndroidEmulatorsAndPhysicalDevicesAllowEveryLaunchMode() throws {
         let json = Data(
             #"[{"id":"EMULATOR","name":"Pixel emulator","targetPlatform":"android-arm64","emulator":true},{"id":"ANDROID","name":"Pixel","targetPlatform":"android-arm64","emulator":false},{"id":"IPHONE","name":"iPhone","targetPlatform":"ios","emulator":false},{"id":"SIM","name":"iPhone simulator","targetPlatform":"ios","emulator":true}]"#

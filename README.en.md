@@ -6,7 +6,7 @@
   <img src="docs/images/projects-dark.png" width="518" alt="Four compact project tiles in dark mode">
 </div>
 
-Each project has its own tile with a device picker, launch mode and run button. Run the same project on multiple devices and switch between them while all your sessions keep running.
+Choose a device and launch mode on the project tile, then click the project icon to run or update the app. Run the same project on multiple devices and switch between them while all your sessions keep running.
 
 ## Install
 
@@ -21,20 +21,28 @@ Check for updates in **Settings → General → App Updates**. Before installing
 ## Quick start
 
 1. Click the SimFlutDock menu bar icon, choose **Open Project** and select a folder containing `pubspec.yaml`. Use **+** to add another project.
-2. Choose a device and launch mode at the top of the tile. On a compact tile, hover over the mode icon to see its name. The iOS Simulator supports Debug only.
-3. Press **▶**. SimFlutDock remembers the device and mode. Changing modes during a session takes effect on the next launch.
+2. Choose a device at the top of the tile. Physical iPhones, iPads and Android devices default to **Profile**. The iOS Simulator supports Debug only.
+3. Click the project icon. Hover over it to see **▶** for Run or **↻** for Smart Run in the center. SimFlutDock remembers your mode choice for each project and device. Changing modes during a session takes effect on the next launch.
 
 If the project uses **FVM**, leave SDK selection on Automatic in the project settings.
 
-Click the project icon or name to bring its running app to the front in the iOS Simulator. SimFlutDock can also find apps started from Xcode or Terminal. If several instances are running, select the simulator on the tile.
+Click the **project name** below the icon to bring its running app to the front in the iOS Simulator. SimFlutDock can also find apps started from Xcode or Terminal. If several instances are running, select the simulator on the tile.
 
 ## Smart Run
 
-In an active Debug session, **↻** tries Hot Reload first to preserve state. If Flutter rejects the reload, SimFlutDock tries Hot Restart, which resets state. Changes to native code, dependencies or the SDK can trigger a full rebuild immediately. For compilation errors, fix the code and press **↻** again.
+In an active Debug session, **↻** always starts with **Hot Reload** to preserve app state. If Flutter rejects the reload or any error occurs, SimFlutDock tries **Hot Restart**, which resets state. Only if that also fails does **Rerun** rebuild and relaunch the app. A full rebuild can also happen when both attempts fail with compilation errors.
 
-- Use the arrow beside **↻** to choose Hot Reload, Hot Restart or Rerun for the current session.
+Changes to dependencies, the SDK, native files or launch settings follow the same sequence. To apply those changes immediately, choose **Rerun** manually. If no Debug session is available for hot reload, SimFlutDock uses **Run** to start the app or **Rerun** to rebuild and relaunch it.
+
+- To choose Hot Reload, Hot Restart or Rerun manually, click the down arrow at the bottom of the tile or beside **↻** on the floating panel.
 - Open **… → Devices** to run on another device or choose **Reload all** to hot reload the project’s eligible Debug sessions together.
 - Open **… → Logs** to search errors, jump to Dart source files and copy diagnostic reports. Switching log sessions keeps Run and Stop pointed at the device selected in the panel.
+
+## Menu bar icon
+
+- **Click** to open Projects. The gear opens Settings directly. Click **⏻** next to the gear to quit SimFlutDock. If Flutter sessions are active, SimFlutDock asks for confirmation before stopping them.
+- **Right-click** (or use a two-finger click or **Control-click**) to trigger Smart Run for the most recently opened project. It’s the first tile on the left when you open Projects. If there are no saved projects, Projects opens instead.
+- **Option-click** to show the floating panel.
 
 ## Project tiles and panel
 
@@ -44,7 +52,11 @@ In **Settings → General → Project Tiles**, preview each size, choose a singl
   <img src="docs/images/projects-light.png" width="646" alt="Medium tiles with launch mode labels in light mode">
 </p>
 
-**Option-click** the menu bar icon to show the floating panel. Right-click for settings. To attach the panel to Simulator or Device Hub, enable SimFlutDock under **System Settings → Privacy & Security → Accessibility**.
+Run, Smart Run, Hot Reload, Hot Restart, Rerun and **Reload all** automatically close the project list and hide the floating panel if either is open. The next time you launch SimFlutDock, it uses your saved panel visibility setting.
+
+Click **×** to hide the panel manually. To bring it back, **Option-click** the menu bar icon or choose **Show Panel** in the project menu.
+
+Click **DevTools** to see the selected session and available tools. Choose a tool to open it in your browser. To attach the panel to Simulator or Device Hub, enable SimFlutDock under **System Settings → Privacy & Security → Accessibility**.
 
 <p align="center">
   <img src="docs/images/panel.png" width="344" alt="Floating panel with Smart Run, Stop, Logs and DevTools">

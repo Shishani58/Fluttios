@@ -4,7 +4,18 @@ import Foundation
 public struct AutomaticPanelBinding {
     public private(set) var windowID: UUID?
     private var knownIDs: Set<UUID> = []
+    private enum Visibility { case waiting, shown, hidden }
+    private var visibility = Visibility.waiting
+    public var isShown: Bool { visibility == .shown }
     public init() {}
+
+    public mutating func hide() {
+        visibility = .hidden
+    }
+
+    public mutating func show() {
+        visibility = .shown
+    }
 
     /// A window identifies a device, but cannot distinguish apps sharing that device.
     public static func session(
@@ -19,7 +30,9 @@ public struct AutomaticPanelBinding {
     }
 
     /// Returns true when a newly discovered window should reopen the panel.
-    @discardableResult public mutating func update(windowIDs: [UUID], focusedID: UUID?) -> Bool {
+    @discardableResult public mutating func update(
+        windowIDs: [UUID], focusedID: UUID?, autoShow: Bool = true
+    ) -> Bool {
         let current = Set(windowIDs)
         let newIDs = current.subtracting(knownIDs)
         knownIDs = current
@@ -36,7 +49,10 @@ public struct AutomaticPanelBinding {
         } else {
             windowID = current.count == 1 ? current.first : nil
         }
-        guard let windowID else { return false }
-        return newIDs.contains(windowID) || previous == nil
+        guard let windowID, autoShow, visibility != .hidden,
+            newIDs.contains(windowID) || previous == nil
+        else { return false }
+        show()
+        return true
     }
 }

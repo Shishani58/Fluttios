@@ -106,9 +106,10 @@ public struct Project: Codable, Identifiable, Equatable {
     public var devicePlatform: String?
     public var sdkPath: String?
     public var launch: LaunchConfiguration
+    private var deviceModes: [String: LaunchMode] = [:]
     public var deepLinks: [SavedDeepLink] = []
     private enum CodingKeys: String, CodingKey {
-        case id, name, path, lastOpened, deviceID, deviceIsPhysical, devicePlatform, sdkPath, launch, deepLinks
+        case id, name, path, lastOpened, deviceID, deviceIsPhysical, devicePlatform, sdkPath, launch, deepLinks, deviceModes
     }
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -121,6 +122,12 @@ public struct Project: Codable, Identifiable, Equatable {
         devicePlatform = try values.decodeIfPresent(String.self, forKey: .devicePlatform)
         sdkPath = try values.decodeIfPresent(String.self, forKey: .sdkPath)
         launch = try values.decode(LaunchConfiguration.self, forKey: .launch)
+        if let modes = try values.decodeIfPresent([String: LaunchMode].self, forKey: .deviceModes) {
+            deviceModes = modes
+        } else if let deviceID {
+            // Older projects saved only the selected device's mode.
+            deviceModes[deviceID] = launch.mode
+        }
         deepLinks = try values.decodeIfPresent([SavedDeepLink].self, forKey: .deepLinks) ?? []
     }
     public init(id: UUID = UUID(), name: String, path: String) {
@@ -129,6 +136,22 @@ public struct Project: Codable, Identifiable, Equatable {
         self.path = path
         lastOpened = Date()
         launch = .init()
+    }
+
+    public mutating func selectDevice(_ device: SimulatorDevice?, activeMode: LaunchMode? = nil) {
+        if let device, deviceID != device.id {
+            let mode = deviceModes[device.id] ?? activeMode ?? (device.isPhysical ? .profile : .debug)
+            launch.setMode(mode)
+        }
+        deviceID = device?.id
+        deviceIsPhysical = device?.isPhysical
+        devicePlatform = device?.targetPlatform
+        if !launch.mode.supports(device) { launch.setMode(.debug) }
+    }
+
+    public mutating func chooseMode(_ mode: LaunchMode) {
+        launch = launch.usingProjectDefaults(mode: mode)
+        if let deviceID { deviceModes[deviceID] = mode }
     }
 
     /// Only resolve a literal target setting. Leave ambiguous projects and substitutions to Xcode.
@@ -322,8 +345,8 @@ public enum PanelSide: String, CaseIterable {
 
 public enum PanelPlacement {
     public static func attachedSize(window: CGRect, visible: CGRect) -> CGSize {
-        // Seven compact controls, two drag handles, gaps and edge insets.
-        CGSize(width: min(max(220, window.width), visible.width), height: 40)
+        // Eight 24-point controls, two drag handles, gaps and edge insets.
+        CGSize(width: min(max(248, window.width), visible.width), height: 40)
     }
     /// AX uses logical points with a top-left origin on the primary display.
     public static func appKitRect(ax: CGRect, primaryTop: CGFloat) -> CGRect {

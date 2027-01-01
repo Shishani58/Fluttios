@@ -149,7 +149,7 @@ final class SessionTests: XCTestCase {
         try await wait { !session.isAlive }
         XCTAssertNil(session.progressMessage)
     }
-    private func fixture() throws -> URL {
+    private func fixture(restartCode: Int = 0, disconnectOnReload: Bool = false) throws -> URL {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".py")
         let script = """
             #!/usr/bin/python3
@@ -161,7 +161,10 @@ final class SessionTests: XCTestCase {
             for line in sys.stdin:
                 command=json.loads(line)[0]
                 send({"event":"app.log","params":{"appId":"app","log":command["method"]+str(command.get("params",{}).get("fullRestart",False))}})
-                send({"id":command["id"],"result":{"code":0}})
+                if \(disconnectOnReload ? "True" : "False") and command["method"]=="app.restart":
+                    send({"event":"app.stop","params":{"appId":"app"}})
+                    break
+                send({"id":command["id"],"result":{"code":\(restartCode) if command["method"]=="app.restart" else 0}})
                 if command["method"]=="app.stop":
                     send({"event":"app.stop","params":{"appId":"app"}})
                     break
@@ -304,7 +307,49 @@ final class SessionTests: XCTestCase {
         XCTAssertFalse(b.logs.contains { $0.text.hasPrefix("app.stop") })
         await manager.waitForStop()
     }
-    @MainActor func testSmartRunValidatesGlobalSDKBeforeReplacingLiveSession() async throws {
+    @MainActor func testSmartRunReplacesLaunchOnlyAfterBothHotCommandsFail() async throws {
+        let script = try fixture(restartCode: 1)
+        defer { try? FileManager.default.removeItem(at: script) }
+        let project = try rerunFixture()
+        defer { try? FileManager.default.removeItem(atPath: project.path) }
+        let manager = SessionManager(simulators: SimulatorService())
+        defer { manager.stopAll() }
+        let device = SimulatorDevice(udid: "D", name: "Test", state: "Booted")
+        let session = manager.session(for: project.id, deviceID: device.id)
+        try session.start(
+            executable: script.path, project: project, device: device, bundleID: "com.test.smart",
+            captureDartConsole: false)
+        try await wait { session.state == .running }
+        let launch = session.launchID
+        manager.smartRun(project: project, device: device, globalSDK: nil)
+        // The replacement SDK intentionally fails its version check before device access.
+        try await wait { session.launchID != launch && session.state == .error }
+        XCTAssertEqual(
+            session.logs.map(\.text).filter { $0.hasPrefix("app.") },
+            ["app.restartFalse", "app.restartTrue", "app.stopFalse"])
+        XCTAssertFalse(manager.hasActiveSessions)
+    }
+    @MainActor func testSmartRunReplacesDisconnectedLaunchDuringReload() async throws {
+        let script = try fixture(disconnectOnReload: true)
+        defer { try? FileManager.default.removeItem(at: script) }
+        let project = try rerunFixture()
+        defer { try? FileManager.default.removeItem(atPath: project.path) }
+        let manager = SessionManager(simulators: SimulatorService())
+        defer { manager.stopAll() }
+        let device = SimulatorDevice(udid: "D", name: "Test", state: "Booted")
+        let session = manager.session(for: project.id, deviceID: device.id)
+        try session.start(
+            executable: script.path, project: project, device: device, bundleID: "com.test.smart",
+            captureDartConsole: false)
+        try await wait { session.state == .running }
+        let launch = session.launchID
+        manager.smartRun(project: project, device: device, globalSDK: nil)
+        try await wait { session.launchID != launch || !session.isAlive }
+        XCTAssertTrue(manager.rerunningIDs.count == 1 || session.launchID != launch)
+        try await wait { session.launchID != launch && session.state == .error }
+        XCTAssertEqual(session.logs.map(\.text).filter { $0.hasPrefix("app.") }, ["app.restartFalse"])
+    }
+    @MainActor func testSmartRunUsesLiveDebugSessionDespiteSDKOrLaunchChanges() async throws {
         let files = FileManager.default
         let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? files.removeItem(at: root) }
@@ -340,14 +385,19 @@ final class SessionTests: XCTestCase {
         XCTAssertTrue(session.isAlive)
         XCTAssertEqual(session.state, .running)
         XCTAssertEqual(session.launchID, launch)
-        manager.smartRun(project: project, device: device, globalSDK: root.appendingPathComponent("missing").path)
-        XCTAssertEqual(session.state, .running)
-        XCTAssertTrue(session.isAlive)
-        XCTAssertNotNil(session.error)
-
-        manager.smartRun(project: project, device: device, globalSDK: other.path)
-        XCTAssertEqual(session.state, .stopping)
-        XCTAssertTrue(manager.rerunningIDs.contains(SessionKey(projectID: project.id, deviceID: device.id)))
+        for (selection, path) in [
+            (project, root.appendingPathComponent("missing").path), (project, other.path), (incompatible, sdk.path),
+        ] {
+            session.clearLogs()
+            manager.smartRun(project: selection, device: device, globalSDK: path)
+            XCTAssertEqual(session.state, .reloading)
+            try await wait { session.state == .running }
+            XCTAssertEqual(session.logs.map(\.text).filter { $0.hasPrefix("app.restart") }, ["app.restartFalse"])
+            XCTAssertNil(session.error)
+            XCTAssertTrue(session.isAlive)
+            XCTAssertEqual(session.launchID, launch)
+            XCTAssertTrue(manager.rerunningIDs.isEmpty)
+        }
         await manager.waitForStop()
         XCTAssertEqual(session.launchID, launch)
     }

@@ -98,22 +98,18 @@ public struct SessionKey: Hashable {
             return
         }
         guard session.canRerun else { return }
-        // Check the effective SDK (including global and FVM changes) before stopping a live app.
-        let sdk: String
-        do {
-            sdk = try launchSDK(project: project, device: device, globalSDK: globalSDK)
-        } catch {
-            session.reportUpdateFailure(error)
-            return
-        }
-        guard session.canRestart, session.appID != nil, let launched = session.launchProject,
-            launched.launch == project.launch, launched.path == project.path, sdk == session.launchExecutable
-        else {
+        guard session.canRestart, session.appID != nil else {
+            session.append(L10n.text("Hot Reload and Hot Restart are unavailable. Trying Rerun."))
             rerun(project: project, device: device, globalSDK: globalSDK)
             return
         }
-        session.smartRestart { [weak self] in
-            self?.rerun(project: project, device: device, globalSDK: globalSDK)
+        session.smartRestart { [weak self, weak session] in
+            guard let self, let session, self.sessions[key] === session else { return }
+            if session.canRun {
+                self.run(project: project, device: device, globalSDK: globalSDK)
+            } else {
+                self.rerun(project: project, device: device, globalSDK: globalSDK)
+            }
         }
     }
     @discardableResult public func rerun(project: Project, device: SimulatorDevice, globalSDK: String?) -> Bool {

@@ -52,6 +52,16 @@ final class DevToolsTests: XCTestCase {
         XCTAssertFalse(session.isAlive)
     }
 
+    func testOpeningSpecificPagePreservesSessionAndReplacesPreviousPage() throws {
+        let address = "http://localhost:9100/token=/devtools/?uri=ws%3A%2F%2F127.0.0.1%3A51830%2Fsecret%3D%2Fws&page=memory"
+        let url = try XCTUnwrap(DevToolsLink.url(from: address, page: "inspector"))
+        let items = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+        XCTAssertEqual(items.filter { $0.name == "page" }.map(\.value), ["inspector"])
+        XCTAssertEqual(items.first { $0.name == "uri" }?.value, "ws://127.0.0.1:51830/secret=/ws")
+        XCTAssertEqual(url.path, "/token=/devtools")
+        XCTAssertNil(DevToolsLink.url(from: "http://example.org:9100/", page: "inspector"))
+    }
+
     func testDevToolsPreservesConnectionTokenAndRejectsExternalOrExecutableLinks() {
         let address = "http://127.0.0.1:9100/?uri=http%3A%2F%2F127.0.0.1%3A51830%2Ftoken%3D%2F"
         XCTAssertEqual(DevToolsLink.url(from: address)?.absoluteString, address)

@@ -63,13 +63,107 @@ final class ControlPanel: NSPanel {
     }
 }
 
+final class ProjectsPopover: NSPopover, NSPopoverDelegate {
+    private var monitors: [Any] = []
+    private var openedAt: TimeInterval = 0
+    private var closing = false
+
+    func show(from button: NSView) {
+        delegate = self
+        // Use one dismissal path. A transient popover can close independently
+        // on mouse-down before the status button handles mouse-up.
+        behavior = .applicationDefined
+        animates = false
+        // A status item can be clicked while another application owns keyboard focus.
+        // Let AppKit choose the popover's first responder during presentation.
+        if NSApp.activationPolicy() == .accessory && !NSApp.isActive { NSApp.activate() }
+        openedAt = ProcessInfo.processInfo.systemUptime
+        show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        guard isShown, let window = contentViewController?.view.window else { return }
+        window.animationBehavior = .none
+        // Keep the window hit-testable while the content fades in.
+        contentViewController?.view.alphaValue = 0
+        fade(window, visible: true)
+
+        let clicks: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+        let handleClick: (NSEvent) -> Void = { [weak self, weak button, weak window] event in
+            guard let self, let window, event.timestamp > self.openedAt else { return }
+            // The menu bar may deliver mouse-down through another window.
+            // Leave the entire click on the icon to the button's mouse-up action.
+            if let button, let host = button.window {
+                if event.window === host { return }
+                let point = event.window?.convertPoint(toScreen: event.locationInWindow) ?? event.locationInWindow
+                if host.convertToScreen(button.convert(button.bounds, to: nil)).contains(point) { return }
+            }
+            var target = event.window
+            while let current = target {
+                if current === window { return }
+                target = current.sheetParent ?? current.parent
+            }
+            self.dismiss()
+        }
+        let local = NSEvent.addLocalMonitorForEvents(matching: clicks) { event in
+            handleClick(event)
+            return event
+        }
+        let global = NSEvent.addGlobalMonitorForEvents(matching: clicks, handler: handleClick)
+        monitors = [local, global].compactMap { $0 }
+    }
+
+    func toggleWhileShown() {
+        guard closing, let window = contentViewController?.view.window else {
+            dismiss()
+            return
+        }
+        openedAt = ProcessInfo.processInfo.systemUptime
+        fade(window, visible: true)
+    }
+
+    func dismiss() {
+        guard isShown, !closing else { return }
+        guard let window = contentViewController?.view.window else {
+            close()
+            return
+        }
+        fade(window, visible: false)
+    }
+
+    private func fade(_ window: NSWindow, visible: Bool) {
+        guard let content = contentViewController?.view else { return }
+        closing = !visible
+        window.ignoresMouseEvents = !visible
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            if visible { content.alphaValue = 1 } else { close() }
+            return
+        }
+        let opening = openedAt
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = visible ? 0.13 : 0.10
+            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            content.animator().alphaValue = visible ? 1 : 0
+        } completionHandler: { [weak self] in
+            guard !visible else { return }
+            // Closing a window from a Core Animation commit can interrupt SwiftUI focus changes.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.closing, self.openedAt == opening else { return }
+                self.close()
+            }
+        }
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        closing = false
+        monitors.forEach(NSEvent.removeMonitor)
+        monitors.removeAll()
+    }
+}
+
 @MainActor final class PanelCoordinator: NSObject, NSWindowDelegate {
     let panel: ControlPanel
     private let model: AppModel
     private var observations: Set<AnyCancellable> = []
     private var positioning = false
     private var positionedOrigin: CGPoint?
-    private var suppressed = true
     private var attachedWindow: SimulatorWindow?
     private var dragAnchor: (window: SimulatorWindow, windowOrigin: CGPoint, panelOrigin: CGPoint)?
     private var dragging = false
@@ -107,16 +201,18 @@ final class ControlPanel: NSPanel {
                     x: UserDefaults.standard.double(forKey: "freePanelX"),
                     y: UserDefaults.standard.double(forKey: "freePanelY")))
         }
-        model.hidePanel = { [weak self] in
-            self?.suppressed = true
-            self?.panel.orderOut(nil)
-        }
+        model.hidePanel = { [weak self] in self?.hide() }
+        model.launchRequested.sink { [weak self] in
+            guard let self, self.panel.isVisible else { return }
+            self.hide(persist: false)
+        }.store(in: &observations)
+        if UserDefaults.standard.bool(forKey: "panelHiddenByUser") { automaticBinding.hide() }
         model.tracker.onChange = { [weak self] in
             self?.followFocusedSession()
             self?.update()
         }
         model.tracker.onGeometry = { [weak self] id, frame in
-            guard let self, !self.suppressed, !self.dragging, !self.model.standalonePanel,
+            guard let self, self.automaticBinding.isShown, !self.dragging, !self.model.standalonePanel,
                 self.attachedWindow?.id == id, self.panel.isVisible,
                 !self.model.tracker.hidden, self.model.tracker.foreground
             else { return }
@@ -164,7 +260,7 @@ final class ControlPanel: NSPanel {
         let focus = hostActive ? tracker.focusedWindowID : nil
         guard focus != lastFocusedSimulator else { return }
         lastFocusedSimulator = focus
-        guard let focus, !suppressed, !dragging, !model.standalonePanel, model.manualPanelWindowID == nil,
+        guard let focus, automaticBinding.isShown, !dragging, !model.standalonePanel, model.manualPanelWindowID == nil,
             let window = tracker.windows.first(where: { $0.id == focus && !$0.minimized && !$0.hidden })
         else { return }
         model.followSession(windowTitle: window.title)
@@ -185,32 +281,30 @@ final class ControlPanel: NSPanel {
         }
         return explicit ?? automatic ?? (matches.count == 1 ? matches.first : nil)
     }
-    func show(from button: NSStatusBarButton) {
-        model.tracker.refresh()
-        if boundWindow != nil {
-            show()
-        } else {
-            if model.toggleUnboundPanelFromTray, panel.isVisible {
-                suppressed = true
-                panel.orderOut(nil)
-                return
-            }
-            statusButton = button
-            attachedWindow = nil
-            suppressed = false
-            update()
-            panel.bringToFront()
-        }
-    }
-    func show() {
+    private func hide(persist: Bool = true) {
+        automaticBinding.hide()
+        if persist { UserDefaults.standard.set(true, forKey: "panelHiddenByUser") }
         statusButton = nil
-        suppressed = false
+        panel.orderOut(nil)
+    }
+    func show(from button: NSStatusBarButton? = nil) {
+        if button != nil, model.togglePanelFromTray, panel.isVisible {
+            hide()
+            return
+        }
+        automaticBinding.show()
+        UserDefaults.standard.removeObject(forKey: "panelHiddenByUser")
+        statusButton = nil
         model.tracker.refresh()
         let tracker = model.tracker
-        if let window = boundWindow { tracker.reveal(window) }
+        if let window = boundWindow {
+            tracker.reveal(window)
+            tracker.refresh()
+        } else if let button {
+            statusButton = button
+            attachedWindow = nil
+        }
         allowWithoutSimulator = boundWindow == nil
-        // Recompute from the current geometry and the user's preferred side.
-        model.tracker.refresh()
         update()
         panel.bringToFront()
     }
@@ -239,12 +333,9 @@ final class ControlPanel: NSPanel {
             model.simulators.devices.contains { SimulatorWindowIdentity.matches(title: window.title, device: $0) }
         }
         let openedWindow = automaticBinding.update(
-            windowIDs: deviceWindows.map(\.id), focusedID: tracker.focusedWindowID)
-        if openedWindow, !model.standalonePanel {
-            suppressed = false
-            statusButton = nil
-        }
-        guard !suppressed else {
+            windowIDs: deviceWindows.map(\.id), focusedID: tracker.focusedWindowID, autoShow: !model.standalonePanel)
+        if openedWindow { statusButton = nil }
+        guard automaticBinding.isShown else {
             panel.orderOut(nil)
             return
         }
@@ -342,7 +433,7 @@ final class ControlPanel: NSPanel {
         size.height = model.horizontalPanelHeight
         let layout = PanelPlacement.attachedLayout(
             window: windowFrame, horizontalSize: size,
-            verticalSize: CGSize(width: 50, height: 324),
+            verticalSize: CGSize(width: 50, height: PanelMetrics.verticalHeight),
             visible: visible, side: model.panelSide)
         model.actualPanelSide = layout.side
         if model.panelWidth != layout.frame.width { model.panelWidth = layout.frame.width }
@@ -391,8 +482,7 @@ final class ControlPanel: NSPanel {
         }
     }
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        suppressed = true
-        sender.orderOut(nil)
+        hide()
         return false
     }
 }

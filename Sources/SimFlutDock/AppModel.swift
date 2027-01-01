@@ -58,8 +58,8 @@ import UniformTypeIdentifiers
     {
         didSet { UserDefaults.standard.set(freePanel, forKey: "freePanel") }
     }
-    @Published var toggleUnboundPanelFromTray = UserDefaults.standard.bool(forKey: "toggleUnboundPanelFromTray") {
-        didSet { UserDefaults.standard.set(toggleUnboundPanelFromTray, forKey: "toggleUnboundPanelFromTray") }
+    @Published var togglePanelFromTray = UserDefaults.standard.object(forKey: "toggleUnboundPanelFromTray") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(togglePanelFromTray, forKey: "toggleUnboundPanelFromTray") }
     }
     @Published var attachmentStatus = ""
     @Published var panelWindowBindings: [String: UUID] = [:]
@@ -91,6 +91,7 @@ import UniformTypeIdentifiers
     @Published var inspectedLogKey: SessionKey?
     var showPanel: () -> Void = {}
     var hidePanel: () -> Void = {}
+    let launchRequested = PassthroughSubject<Void, Never>()
     var quitApp: () -> Void = {}
     var dragPanel: (NSEvent) -> Void = { _ in }
     var bindWindow: (UUID) -> Void = { _ in }
@@ -166,7 +167,7 @@ import UniformTypeIdentifiers
     var selectedSessionKey: SessionKey? { store.selected.flatMap { sessionKey(for: $0) } }
     var selectedSession: FlutterSession? { selectedSessionKey.flatMap { manager.sessions[$0] } }
     var verticalPanel: Bool { actualPanelSide?.isVertical == true }
-    var panelHeight: CGFloat { verticalPanel ? 324 : horizontalPanelHeight }
+    var panelHeight: CGFloat { verticalPanel ? PanelMetrics.verticalHeight : horizontalPanelHeight }
     var launchBusy: Bool { checkingLaunchDevice || selectedSession?.state.isBusy == true }
     var launchProgressMessage: String? {
         checkingLaunchDevice ? L10n.text("Searching for devices…") : selectedSession?.progressMessage
@@ -309,16 +310,8 @@ import UniformTypeIdentifiers
     }
     private func setTarget(_ device: SimulatorDevice?) {
         guard var project = store.selected else { return }
-        if let device, project.deviceID != device.id,
-            let active = manager.sessions[SessionKey(projectID: project.id, deviceID: device.id)],
-            active.hasWork, let mode = active.launchProject?.launch.mode
-        {
-            project.launch.setMode(mode)
-        }
-        project.deviceID = device?.id
-        project.deviceIsPhysical = device?.isPhysical
-        project.devicePlatform = device?.targetPlatform
-        if !project.launch.mode.supports(device) { project.launch.setMode(.debug) }
+        let active = device.flatMap { manager.sessions[SessionKey(projectID: project.id, deviceID: $0.id)] }
+        project.selectDevice(device, activeMode: active?.hasWork == true ? active?.launchProject?.launch.mode : nil)
         store.update(project)
     }
     func chooseLaunchMode(_ mode: LaunchMode, for target: Project? = nil) {
@@ -326,7 +319,7 @@ import UniformTypeIdentifiers
             let id = target?.id ?? store.selectedID, var project = store.projects.first(where: { $0.id == id }),
             mode.supports(device(for: project)), project.launch.mode != mode
         else { return }
-        project.launch = project.launch.usingProjectDefaults(mode: mode)
+        project.chooseMode(mode)
         store.update(project)
     }
     init() {
@@ -427,7 +420,10 @@ import UniformTypeIdentifiers
         return targets
     }
     func reloadAll(_ project: Project) {
-        for session in reloadTargets(for: project) { session.restart(full: false) }
+        let targets = reloadTargets(for: project)
+        guard !targets.isEmpty else { return }
+        launchRequested.send()
+        for session in targets { session.restart(full: false) }
     }
     func smartRun() { launch(smart: true) }
     func run() { launch(smart: false) }
@@ -437,18 +433,17 @@ import UniformTypeIdentifiers
             openProject()
             return
         }
+        launchRequested.send()
         message = nil
-        // A live debug connection already identifies the device. Keep the picker in front.
-        if smart, let session = selectedSession, session.canRestart,
-            let device = session.device, selectedProject.deviceID == device.id,
-            selectedProject.launch == session.launchProject?.launch,
-            let key = selectedSessionKey
+        // A live debug connection already identifies the device.
+        if smart, let session = selectedSession, session.canRerun,
+            let device = session.device, let key = selectedSessionKey, key.deviceID == device.id
         {
-            if foreground, device.isIOSSimulator {
+            if foreground, device.isIOSSimulator, session.canRestart {
                 let launchID = session.launchID
                 Task {
                     await manager.foreground(key)
-                    guard selectedSessionKey == key, session.launchID == launchID, session.canRestart,
+                    guard selectedSessionKey == key, session.launchID == launchID, session.canRerun,
                         store.selected?.launch == selectedProject.launch,
                         canRunOrRerun
                     else { return }
@@ -501,9 +496,7 @@ import UniformTypeIdentifiers
                 return
             }
             // Keep an automatic launch selected even if device discovery changes order.
-            project.deviceID = device.id
-            project.deviceIsPhysical = device.isPhysical
-            project.devicePlatform = device.targetPlatform
+            project.selectDevice(device)
             project.launch = project.launch.usingProjectDefaults()
             store.update(project)
             if smart {
@@ -516,14 +509,18 @@ import UniformTypeIdentifiers
         }
     }
     var canOpenDevTools: Bool { selectedSession?.canOpenDevTools == true }
-    func openDevTools() {
-        guard let session = selectedSession, session.canOpenDevTools, let url = session.devToolsURL else { return }
+    func openDevTools() { openDevTools(page: nil) }
+    func openDevTools(page: String?) {
+        guard let session = selectedSession, session.canOpenDevTools,
+            let url = DevToolsLink.url(from: session.devToolsURL?.absoluteString, page: page)
+        else { return }
         if !NSWorkspace.shared.open(url) { message = L10n.text("Could not open DevTools in the browser.") }
     }
     func restart(full: Bool) {
         guard let key = selectedSessionKey, let session = selectedSession, session.canRestart,
             !checkingLaunchDevice, !manager.shuttingDown, !manager.foregroundIDs.contains(key)
         else { return }
+        launchRequested.send()
         let launchID = session.launchID
         Task {
             await manager.foreground(key)

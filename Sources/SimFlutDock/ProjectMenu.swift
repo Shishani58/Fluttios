@@ -99,7 +99,7 @@ struct ProjectsView: View {
         self.model = model
         self.dismiss = dismiss
         // Freeze the order for this visit so Run never moves a row out from under the pointer.
-        let order = model.store.projects.sorted { $0.lastOpened > $1.lastOpened }.map(\.id)
+        let order = model.store.recentProjects.map(\.id)
         _ranks = State(
             initialValue: Dictionary(uniqueKeysWithValues: order.enumerated().map { ($0.element, $0.offset) }))
     }
@@ -231,6 +231,10 @@ struct ProjectsView: View {
         }
         .environment(\.locale, L10n.locale)
         .task(id: locatingID) { await findApp() }
+        .onReceive(model.launchRequested) { dismiss() }
+        .onExitCommand {
+            if detail != nil { navigate(to: nil) } else { dismiss() }
+        }
         .onChange(of: model.store.selectedID) { _, id in
             if id != detailID { detailID = nil }
         }
@@ -241,7 +245,7 @@ struct ProjectsView: View {
         guard detail == nil, count > 0 else { return 536 }
         let columns = CGFloat(min(count, grid ? 2 : 5))
         let width = columns * tileSize.side + (columns - 1) * ProjectLayout.spacing + 2 * ProjectLayout.inset
-        return min(max(188, width), (NSScreen.main?.visibleFrame.width ?? 1024) - 48)
+        return min(max(208, width), (NSScreen.main?.visibleFrame.width ?? 1024) - 48)
     }
 
     private var preferredHeight: CGFloat {
@@ -309,8 +313,12 @@ struct ProjectsView: View {
                 dismiss()
                 model.showSettings()
             }
-            .modifier(TileGlass())
-            .keyboardShortcut(",", modifiers: .command)
+            .modifier(TileGlass()).keyboardShortcut(",", modifiers: .command)
+            icon("power", "Quit SimFlutDock") {
+                dismiss()
+                model.quitApp()
+            }
+            .modifier(TileGlass()).keyboardShortcut("q", modifiers: .command)
             if detail != nil {
                 icon("xmark", "Close", action: dismiss)
             }
@@ -533,6 +541,11 @@ struct ProjectTile: View {
         return activeCount > 0 ? .green : Color(white: 0.72)
     }
 
+    private var sessionBusy: Bool {
+        guard let key = model.sessionKey(for: project) else { return false }
+        return model.manager.rerunningIDs.contains(key) || model.manager.foregroundIDs.contains(key)
+    }
+
     private var selectorHeight: CGFloat { size == .large ? 27 : 23 }
     @AppStorage("projectTilesOnHover") private var onHoverOnly = false
     @State private var hovering = false
@@ -551,18 +564,7 @@ struct ProjectTile: View {
             ?? L10n.text("Show {0} in Simulator", label)
         VStack(spacing: ProjectLayout.captionSpacing) {
             ZStack {
-                Button(action: action) {
-                    ProjectBadge(model: model, project: project, size: size.side, reserveControls: !onHoverOnly)
-                        .contentShape(Rectangle())
-                        .overlay {
-                            if locating {
-                                ProgressView().controlSize(.small).padding(6).background(.regularMaterial, in: Circle())
-                            }
-                        }
-                }
-                .buttonStyle(.plain).accessibilityLabel(showTitle).accessibilityValue(status)
-                .help(showTitle)
-                .disabled(model.checkingLaunchDevice || model.simulatorToolBusy || model.manager.shuttingDown)
+                launchButton
                 VStack(spacing: 0) {
                     HStack(spacing: 4) {
                         HStack(spacing: 4) {
@@ -579,15 +581,20 @@ struct ProjectTile: View {
                             .animation(reduceMotion ? nil : PanelMetrics.feedback, value: statusColor)
                     }
                     Spacer()
-                    TileActions(model: model, project: project, size: size, dismiss: dismiss, showDevices: showDevices)
-                        .opacity(showControls ? 1 : 0)
-                        .allowsHitTesting(showControls)
+                    TileActions(
+                        model: model, project: project, size: size, dismiss: dismiss, showDevices: showDevices,
+                        sessionBusy: sessionBusy
+                    )
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .opacity(showControls ? 1 : 0)
+                    .allowsHitTesting(showControls)
                 }
                 .padding(size.inset)
                 .environment(\.colorScheme, .dark)
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.14), value: showControls)
             }
             .frame(width: size.side, height: size.side)
+            .onHover { hovering = $0 }
             .overlay(
                 RoundedRectangle(cornerRadius: size.side * 0.24, style: .continuous)
                     .strokeBorder(.white.opacity(0.24), lineWidth: 0.75).allowsHitTesting(false))
@@ -606,7 +613,6 @@ struct ProjectTile: View {
                 ].compactMap { $0 }.joined(separator: "\n"))
         }
         .contentShape(Rectangle())
-        .onHover { hovering = $0 }
         .focused($focused)
         .task(id: [session?.id.uuidString ?? "", session?.state.rawValue ?? "", String(visible)]) {
             heapBytes = nil
@@ -618,6 +624,47 @@ struct ProjectTile: View {
                 do { try await Task.sleep(for: .seconds(3)) } catch { return }
             }
         }
+    }
+
+    private var launchButton: some View {
+        let running = session?.hasWork == true
+        let busy = locating || sessionBusy || session?.state.isBusy == true
+            || (model.checkingLaunchDevice && model.store.selectedID == project.id)
+        let diameter = size.side * 0.32
+        let help = running
+            ? L10n.text("Smart Run — update the app, restarting or rebuilding if needed")
+            : L10n.text("Run — start a new {0} session on the selected device", project.launch.mode.title)
+        return Button {
+            model.smartRun(project)
+        } label: {
+            ProjectBadge(model: model, project: project, size: size.side, reserveControls: !onHoverOnly)
+                .contentShape(Rectangle())
+                .overlay {
+                    if busy || hovering || focused {
+                        Group {
+                            if busy && !reduceMotion {
+                                ProgressView().controlSize(.small).environment(\.isEnabled, true)
+                            } else {
+                                Image(systemName: busy ? "hourglass" : running ? "arrow.clockwise" : "play.fill")
+                                    .font(.system(size: diameter * 0.48, weight: .semibold))
+                                    .foregroundStyle(.white)
+                            }
+                        }
+                        .frame(width: diameter, height: diameter)
+                        .modifier(TileGlass(radius: diameter / 2, overIcon: true))
+                        .environment(\.colorScheme, .dark)
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }
+        }
+        .buttonStyle(.plain)
+        .disabled(
+            busy || model.checkingLaunchDevice || model.simulatorToolBusy || model.manager.shuttingDown
+                || !(session.map { $0.canRun || $0.canRerun } ?? true))
+        .accessibilityLabel(
+            L10n.text(running ? "Smart Run" : "Run") + ", " + model.store.label(project) + ", " + deviceTitle)
+        .accessibilityValue(status)
+        .help(session?.progressMessage ?? help + "\n" + deviceTitle)
     }
 
     private var deviceButton: some View {
@@ -641,7 +688,7 @@ struct ProjectTile: View {
         .buttonStyle(.plain)
         .accessibilityLabel(L10n.text("Select a device") + ", " + project.name)
         .accessibilityValue(deviceTitle).help(deviceTitle)
-        .popover(isPresented: $choosingDevice, arrowEdge: .bottom) {
+        .devicePopover(isPresented: $choosingDevice, controlsVisible: showControls) {
             TileDevicePicker(model: model, project: project) { choosingDevice = false }
         }
     }
@@ -666,7 +713,7 @@ struct ProjectTile: View {
         .buttonStyle(.plain)
         .help(
             project.launch.mode.title + " · "
-                + L10n.text(changedMode ? "Smart Run applies the new mode on the next launch." : "Launch Mode")
+                + L10n.text(changedMode ? "To apply the selected mode, press Rerun." : "Launch Mode")
         )
         .accessibilityLabel(L10n.text("Launch Mode") + ", " + project.name)
         .accessibilityValue(project.launch.mode.title)

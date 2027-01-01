@@ -11,6 +11,7 @@ import Foundation
     @Published public private(set) var persistenceError: String?
     private let file: URL
     public var selected: Project? { projects.first { $0.id == selectedID } }
+    public var recentProjects: [Project] { projects.sorted { $0.lastOpened > $1.lastOpened } }
     // Keep the original storage path so renaming the product preserves saved projects.
     public init(file: URL? = nil) {
         self.file =

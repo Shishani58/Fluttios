@@ -31,6 +31,7 @@ extension SimulatorDevice {
 struct PanelMetrics {
     static let controlSize: CGFloat = 36
     static let controlHeight: CGFloat = 34
+    static let verticalHeight: CGFloat = 366
     static let rowHeight: CGFloat = 48
     static let groupSpacing: CGFloat = 8
     static let labelSpacing: CGFloat = 8
@@ -49,11 +50,11 @@ struct PanelMetrics {
     init(width: CGFloat, vertical: Bool) {
         let separators = 2 * (2 * Self.dragWidth + 1)
         let available = width - 2 * Self.inset - separators
-        let narrow = !vertical && available < 3 * Self.groupSpacing + 7 * Self.controlSize
+        let narrow = !vertical && available < 4 * Self.groupSpacing + 8 * Self.controlSize
         spacing = narrow ? 4 : Self.groupSpacing
-        let budget = available - 3 * spacing
-        let base = narrow ? min(Self.controlSize, max(24, floor(budget / 7))) : Self.controlSize
-        var extra = vertical || narrow ? 0 : max(0, budget - 7 * base - 4)
+        let budget = available - 4 * spacing
+        let base = narrow ? min(Self.controlSize, max(24, floor(budget / 8))) : Self.controlSize
+        var extra = vertical || narrow ? 0 : max(0, budget - 8 * base - 4)
         func expand(to target: CGFloat) -> CGFloat {
             let added = min(extra, target - base)
             extra -= added
@@ -69,7 +70,7 @@ struct PanelMetrics {
         let padding = min(16, extra / 10)
         icon = base + padding / 2
         run = runWidth + padding
-        project = min(200, projectWidth + extra - padding * 5)
+        project = min(200, projectWidth + extra - padding * 5.5)
         logs = logsWidth + padding
         devTools = toolsWidth + padding
         stop = stopWidth + padding
@@ -170,14 +171,13 @@ struct TileActions: View {
     let size: ProjectTileSize
     let dismiss: () -> Void
     let showDevices: () -> Void
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let sessionBusy: Bool
 
     private var actionSize: CGSize {
-        // Four equal targets share the row with two 4 pt gaps while running.
         switch size {
-        case .compact: return CGSize(width: 23, height: 23)
-        case .medium: return CGSize(width: 30, height: 26)
-        case .large: return CGSize(width: 35, height: 30)
+        case .compact: return CGSize(width: 30, height: 23)
+        case .medium: return CGSize(width: 40, height: 26)
+        case .large: return CGSize(width: 46, height: 30)
         }
     }
 
@@ -185,46 +185,14 @@ struct TileActions: View {
     private var device: SimulatorDevice? { model.device(for: project) }
     private var target: String { device?.name ?? L10n.text(project.deviceID == nil ? "Automatic" : "Unavailable") }
     private var locked: Bool { model.manager.shuttingDown || model.simulatorToolBusy || model.checkingLaunchDevice }
-    private var sessionBusy: Bool {
-        guard let key = model.sessionKey(for: project) else { return false }
-        return model.manager.rerunningIDs.contains(key) || model.manager.foregroundIDs.contains(key)
-    }
 
     var body: some View {
         let running = session?.hasWork == true
-        let busy =
-            session?.state.isBusy == true || sessionBusy
-            || (model.checkingLaunchDevice && model.store.selectedID == project.id)
         HStack(spacing: 4) {
-            HStack(spacing: 0) {
-                Button {
-                    model.smartRun(project)
-                } label: {
-                    HStack(spacing: 4) {
-                        if busy && !reduceMotion {
-                            ProgressView().controlSize(.small).environment(\.isEnabled, true)
-                        } else {
-                            Image(systemName: busy ? "hourglass" : running ? "arrow.clockwise" : "play.fill")
-                        }
-                        if !running && size != .compact { Text(L10n.text("Run")).lineLimit(1) }
-                    }
-                    .frame(maxWidth: .infinity, minHeight: actionSize.height)
-                    .modifier(PanelControlSurface())
-                }
-                .disabled(busy || !(session.map { $0.canRun || $0.canRerun } ?? true))
-                .accessibilityLabel(L10n.text(running ? "Smart Run" : "Run") + ", " + project.name + ", " + target)
-                .help(session?.progressMessage ?? L10n.text(running ? "Smart Run" : "Run") + " · " + target)
-                if running {
-                    launchMenu.disabled(busy)
-                        .overlay(alignment: .leading) {
-                            Rectangle().fill(.primary.opacity(0.25)).frame(width: 1, height: 16)
-                                .allowsHitTesting(false).accessibilityHidden(true)
-                        }
-                }
-            }
-            .modifier(TileGlass(radius: 14, overIcon: true))
-
             if let session, running {
+                launchMenu
+                    .modifier(TileGlass(radius: 14, overIcon: true))
+                    .disabled(session.state.isBusy || sessionBusy)
                 Button {
                     session.stop()
                 } label: {
@@ -237,7 +205,7 @@ struct TileActions: View {
                 .accessibilityLabel(project.name + ", " + L10n.text("Stop on {0}", target))
                 .help(L10n.text("Stop on {0}", target))
             }
-            moreMenu(running: running)
+            moreMenu
         }
         .buttonStyle(.plain)
         .font(.system(size: size == .large ? 13 : 11, weight: .semibold))
@@ -278,9 +246,8 @@ struct TileActions: View {
         action()
     }
 
-    private func moreMenu(running: Bool) -> some View {
-        let width = size == .compact && !running ? CGFloat(48) : actionSize.width
-        return Menu {
+    private var moreMenu: some View {
+        Menu {
             Button(L10n.text("Devices"), systemImage: "iphone", action: showDevices)
             Button(L10n.text("Logs"), systemImage: "doc.text") { open(model.showLogs) }
             Button("DevTools", systemImage: "wrench") { open(model.openDevTools) }
@@ -304,10 +271,10 @@ struct TileActions: View {
             Divider()
             Button(L10n.text("Project Settings"), systemImage: "gearshape") { open(model.showProjectSettings) }
         } label: {
-            Color.clear.frame(width: width, height: actionSize.height).contentShape(Rectangle())
+            Color.clear.frame(width: actionSize.width, height: actionSize.height).contentShape(Rectangle())
         }
         .menuStyle(.borderlessButton).menuIndicator(.hidden)
-        .frame(width: width, height: actionSize.height)
+        .frame(width: actionSize.width, height: actionSize.height)
         .overlay {
             Image(systemName: "ellipsis").allowsHitTesting(false).accessibilityHidden(true)
         }

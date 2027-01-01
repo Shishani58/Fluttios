@@ -85,7 +85,7 @@ final class PlacementTests: XCTestCase {
     func testAttachedPanelMatchesWindowWidthAndRemainsOnScreen() {
         let visible = CGRect(x: 0, y: 0, width: 1440, height: 1000)
         let tiny = CGRect(x: 0, y: 150, width: 165, height: 340)
-        XCTAssertEqual(PanelPlacement.attachedSize(window: tiny, visible: visible).width, 220)
+        XCTAssertEqual(PanelPlacement.attachedSize(window: tiny, visible: visible).width, 248)
         for width: CGFloat in [260, 422, 850, 1600] {
             let window = CGRect(x: 0, y: 150, width: width, height: 600)
             let size = PanelPlacement.attachedSize(window: window, visible: visible)

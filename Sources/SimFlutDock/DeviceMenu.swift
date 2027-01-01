@@ -1,6 +1,132 @@
 import AppKit
+import OSLog
 import SimFlutDockCore
 import SwiftUI
+
+private let pickerLog = Logger(subsystem: "com.fluttios.app", category: "DevicePicker")
+
+// SwiftUI's popover dismissal can start a window transaction during a Core Animation
+// commit. Let AppKit own the picker window and keep its SwiftUI content in sync.
+private struct DevicePopover<Content: View>: NSViewRepresentable {
+    @Binding var isPresented: Bool
+    @Environment(\.isEnabled) private var enabled
+    let controlsVisible: Bool
+    let content: Content
+
+    final class Coordinator: NSObject, NSPopoverDelegate {
+        let popover = NSPopover()
+        var binding: Binding<Bool>
+        weak var anchor: NSView?
+        var clickMonitor: Any?
+        var controlsVisible = true
+        var enabled = true
+        private let traceID = String(UUID().uuidString.prefix(8))
+
+        func log(_ action: String) {
+            let visible = popover.contentViewController?.view.window?.isVisible == true
+            let attached = anchor?.window != nil
+            pickerLog.notice("id=\(self.traceID, privacy: .public) action=\(action, privacy: .public) requested=\(self.binding.wrappedValue) shown=\(self.popover.isShown) visible=\(visible) controls=\(self.controlsVisible) enabled=\(self.enabled) attached=\(attached)")
+        }
+
+        init(binding: Binding<Bool>) {
+            self.binding = binding
+            super.init()
+            popover.behavior = .transient
+            // While the close animation runs, isShown stays true after the window disappears.
+            // Finish closing before another click can reopen the picker.
+            popover.animates = false
+            popover.delegate = self
+        }
+
+        func popoverShouldClose(_ popover: NSPopover) -> Bool {
+            // Leave a click on the anchor to the SwiftUI button's toggle action.
+            guard let anchor, let event = NSApp.currentEvent, event.window === anchor.window,
+                event.type == .leftMouseDown || event.type == .leftMouseUp
+            else { return true }
+            return !anchor.bounds.contains(anchor.convert(event.locationInWindow, from: nil))
+        }
+
+        func popoverDidClose(_ notification: Notification) {
+            log("didClose")
+            binding.wrappedValue = false
+            popover.contentViewController = nil
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(binding: $isPresented) }
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        let coordinator = context.coordinator
+        coordinator.anchor = view
+        // Observe the click even when SwiftUI does not deliver it to the button.
+        coordinator.clickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp]) {
+            [weak view, weak coordinator] event in
+            if let view, let window = view.window, event.window === window,
+                view.bounds.contains(view.convert(event.locationInWindow, from: nil))
+            {
+                coordinator?.log(event.type == .leftMouseDown ? "mouseDown" : "mouseUp")
+            }
+            return event
+        }
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.binding = $isPresented
+        coordinator.controlsVisible = controlsVisible
+        coordinator.enabled = enabled
+        let popover = coordinator.popover
+        if let host = popover.contentViewController as? NSHostingController<Content> {
+            host.rootView = content
+        }
+        guard isPresented != popover.isShown else {
+            if isPresented && popover.contentViewController?.view.window?.isVisible != true {
+                coordinator.log("shownButHidden")
+            }
+            return
+        }
+        coordinator.log(isPresented ? "requestOpen" : "requestClose")
+        DispatchQueue.main.async {
+            guard coordinator.binding.wrappedValue != popover.isShown else {
+                coordinator.log("requestSuperseded")
+                return
+            }
+            if coordinator.binding.wrappedValue {
+                guard view.window != nil else {
+                    coordinator.log("missingWindow")
+                    return
+                }
+                let host = NSHostingController(rootView: content)
+                host.view.setFrameSize(host.view.fittingSize)
+                popover.contentViewController = host
+                popover.show(relativeTo: view.bounds, of: view, preferredEdge: .minY)
+                coordinator.log("afterShow")
+            } else {
+                popover.close()
+                coordinator.log("afterClose")
+            }
+        }
+    }
+
+    static func dismantleNSView(_ view: NSView, coordinator: Coordinator) {
+        if let monitor = coordinator.clickMonitor { NSEvent.removeMonitor(monitor) }
+        coordinator.clickMonitor = nil
+        if coordinator.popover.isShown { coordinator.log("removed") }
+        coordinator.popover.delegate = nil
+        coordinator.popover.close()
+    }
+}
+
+extension View {
+    func devicePopover<Content: View>(
+        isPresented: Binding<Bool>, controlsVisible: Bool = true, @ViewBuilder content: () -> Content
+    ) -> some View {
+        background(DevicePopover(isPresented: isPresented, controlsVisible: controlsVisible, content: content())
+            .allowsHitTesting(false))
+    }
+}
 
 struct DeviceMenu: View {
     @ObservedObject var model: AppModel
@@ -26,7 +152,7 @@ struct DeviceMenu: View {
             }.frame(maxWidth: 300, alignment: .leading)
         }
         .buttonStyle(.plain)
-        .popover(isPresented: $showingPicker, arrowEdge: .bottom) {
+        .devicePopover(isPresented: $showingPicker) {
             DevicePicker(model: model) { showingPicker = false }
         }
         .help(L10n.text("Select device and launch mode"))
@@ -201,7 +327,7 @@ struct DevicePicker: View {
             if let session = model.selectedSession, session.hasWork,
                 session.launchProject?.launch.mode != model.launchMode
             {
-                notice(L10n.text("Smart Run applies the new mode on the next launch."), symbol: "info.circle")
+                notice(L10n.text("To apply the selected mode, press Rerun."), symbol: "info.circle")
             }
             HStack(spacing: 14) {
                 Button {
@@ -454,6 +580,7 @@ struct TileDevicePicker: View {
     }
 
     private func choose(_ device: SimulatorDevice?) {
+        pickerLog.notice("action=chooseDevice")
         model.chooseDevice(device, for: currentProject)
         close()
     }

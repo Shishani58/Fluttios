@@ -7,7 +7,7 @@ import SwiftUI
     private var model: AppModel!
     private var coordinator: PanelCoordinator!
     private var statusItem: NSStatusItem!
-    private let projects = NSPopover()
+    private let projects = ProjectsPopover()
     private var settingsWindow: NSWindow?
     private var logsWindow: NSWindow?
     private var activationToken: NSObjectProtocol?
@@ -47,7 +47,7 @@ import SwiftUI
         statusItem.button?.target = self
         statusItem.button?.action = #selector(statusItemClicked)
         statusItem.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
-        statusItem.button?.toolTip = L10n.text("Projects • Option-click for panel")
+        updateLocalizedTitles()
         model.languageDidChange = { [weak self] in self?.updateLocalizedTitles() }
         model.quitApp = { NSApp.terminate(nil) }
         activationToken = NotificationCenter.default.addObserver(
@@ -65,36 +65,36 @@ import SwiftUI
         }
     }
     private func updateLocalizedTitles() {
-        statusItem.button?.toolTip = L10n.text("Projects • Option-click for panel")
+        statusItem.button?.toolTip = L10n.text("Projects • Right-click for Smart Run • Option-click for panel")
         settingsWindow?.title = L10n.text("SimFlutDock — Projects and Settings")
         logsWindow?.title = L10n.text("SimFlutDock — Logs")
     }
     @objc private func statusItemClicked() {
+        guard let button = statusItem.button else { return }
         if let event = NSApp.currentEvent,
             event.type == .rightMouseUp || (event.type == .leftMouseUp && event.modifierFlags.contains(.control))
         {
-            projects.close()
-            showSettings()
-            return
-        }
-        guard let button = statusItem.button else { return }
-        if NSApp.currentEvent?.modifierFlags.contains(.option) == true {
-            projects.close()
+            if let project = model.store.recentProjects.first {
+                projects.dismiss()
+                model.smartRun(project)
+                return
+            }
+            if projects.isShown { return }
+        } else if NSApp.currentEvent?.modifierFlags.contains(.option) == true {
+            projects.dismiss()
             coordinator.show(from: button)
             return
         }
         if projects.isShown {
-            projects.performClose(nil)
+            projects.toggleWhileShown()
             return
         }
-        projects.behavior = .transient
         let host = NSHostingController(
-            rootView: ProjectsView(model: model, dismiss: { [weak self] in self?.projects.close() }))
+            rootView: ProjectsView(model: model, dismiss: { [weak self] in self?.projects.dismiss() }))
         // AppKit places the arrow from the initial frame before SwiftUI's first layout.
         host.view.setFrameSize(host.view.fittingSize)
         projects.contentViewController = host
-        projects.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-        projects.contentViewController?.view.window?.makeKey()
+        projects.show(from: button)
     }
     @objc private func showSettings() {
         if settingsWindow == nil {

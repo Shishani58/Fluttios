@@ -430,9 +430,9 @@ struct SettingsView: View {
                 SettingsToggle(
                     title: L10n.text("Toggle the panel with Option-click"),
                     subtitle: L10n.text(
-                        "Click to open projects. Option-click to show the panel or hide it when detached."
+                        "Click to open projects. Right-click for Smart Run on the most recently opened project."
                     ),
-                    isOn: $model.toggleUnboundPanelFromTray)
+                    isOn: $model.togglePanelFromTray)
             }
             SettingsSection(L10n.text("Simulator Window Access")) {
                 SettingsField(
